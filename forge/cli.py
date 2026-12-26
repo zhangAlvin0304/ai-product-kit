@@ -2,7 +2,8 @@
 
 import fcntl
 import json
-import shutil
+import os
+import shlex
 import subprocess
 import sys
 import time
@@ -17,14 +18,14 @@ HELP = """bash kit.sh 列表 | 新建 名称 | 工作台 [端口]
 bash kit.sh 访谈 | 状态 | 任务 | 自检 | 换工具 | 冒烟  后接产品名
 bash kit.sh 导入 [产品名] 需求文件
 bash kit.sh 生成 [产品名] [backend|frontend|all]
-仅在空项目试用独立案例时，使用 生成 产品名 example
 bash kit.sh 通过 [产品名] [下一阶段]
 bash kit.sh 回到 [产品名] 阶段名
 bash kit.sh 评审 [产品名] 工作台导出的.json
 bash verify.sh [产品名] [阶段名]
-bash kit.sh 迁移 产品名 [阶段名] | 退回 产品名 原因
+bash kit.sh 退回 产品名 原因
 bash kit.sh 方案 [产品名] | 路径 产品名 api或web | 评分 产品名 文件.json
-bash kit.sh 归档 [产品名] | 提醒 产品名 YYYY-MM-DD
+bash kit.sh 归档 [产品名]
+旧项目接入见 docs/migration.md。
 单产品可省略产品名。冒烟会使用配置的模型并可能产生费用。"""
 
 
@@ -83,7 +84,7 @@ def write_assessment(p, raw):
                         ("目标", "goal"),
                         ("范围", "scope"),
                         ("暂缓", "excluded"),
-                        ("人工处理", "fallback"),
+                        ("异常与回退", "fallback"),
                         ("灰度", "rollout"),
                     ]
                 ),
@@ -117,54 +118,30 @@ def status(p):
     print("后续", *k.options(st["stage"], p))
 
 
-def programs():
-    tools = {
-        name: shutil.which(name)
-        for name in [
-            "claude",
-            "codex",
-            "pi",
-            "gemini",
-            "opencode",
-            "kimi",
-            "mimo",
-            "zcode",
-        ]
-    }
-    tools["cursor"] = shutil.which("cursor-agent") or shutil.which("agent")
-    return {key: v for key, v in tools.items() if v}
-
-
 def launch(p):
-    tools = programs()
     st = k.state(p)
-    tool = st["tool"]
-    if tool not in ["manual", *tools]:
-        tool = (
-            input("选择 " + ", ".join([*tools, "manual"]) + "，默认手动 > ").strip()
-            or "manual"
-        )
-        if tool not in ["manual", *tools]:
-            raise ValueError("未安装此工具")
-        st["tool"] = tool
-        k.record(p, st, "选择工具 " + tool)
     print(k.task(p))
     prompt = f"请阅读 AGENTS.md 和 projects/{p.name}/docs/本阶段任务.md，在该项目完成当前任务。把验收和切换阶段留给用户。"
-    semi = tool in ["kimi", "mimo", "zcode", "manual"]
-    if semi:
-        print(prompt)
-        if shutil.which("pbcopy"):
-            subprocess.run(["pbcopy"], input=prompt, text=True, check=True)
-    if tool != "manual":
-        args = (
-            []
-            if semi
-            else {"gemini": ["-i", prompt], "opencode": ["--prompt", prompt]}.get(
-                tool, [prompt]
-            )
+    command = shlex.split(os.environ.get("KIT_EDITOR", ""))
+    mode = st.get("tool")
+    if not command:
+        mode = "manual"
+    elif mode not in ("manual", "external"):
+        mode = (
+            "external"
+            if input(f"用 {command[0]} 打开任务？[y/N] ").lower() == "y"
+            else "manual"
         )
-        if subprocess.call([tools[tool], *args], cwd=k.ROOT):
+        st["tool"] = mode
+        k.record(p, st, "选择工具 " + mode)
+    if mode == "external":
+        args = [arg.replace("{prompt}", prompt) for arg in command]
+        if args == command:
+            args.append(prompt)
+        if subprocess.call(args, cwd=k.ROOT):
             print("编码工具已退出，请检查实际完成情况。")
+    else:
+        print(prompt)
     if input("运行自检？[Y/n] ").lower() not in ("n", "否"):
         c.verify(p)
 
@@ -258,9 +235,9 @@ def main(args):
     if op == "新建" and len(args) == 1:
         print(k.create(args[0]))
         return 0
-    if op in ("迁移", "退回", "方案", "路径", "评分", "归档", "提醒"):
+    if op in ("迁移", "退回", "方案", "路径", "评分", "归档"):
         p = k.select(args.pop(0) if args and args[0] in k.products() else None)
-        if len(args) > 1 or (op in ("退回", "路径", "评分", "提醒") and not args):
+        if len(args) > 1 or (op in ("退回", "路径", "评分") and not args):
             raise ValueError(HELP)
         val = args[0] if args else None
         if op == "迁移":
@@ -273,7 +250,6 @@ def main(args):
             "评分": lambda: planning.score(p, Path(val)),
             "退回": lambda: c.reject(p, val),
             "归档": lambda: planning.backup(p),
-            "提醒": lambda: planning.reminder(p, val),
         }
         print(actions[op]())
         return 0

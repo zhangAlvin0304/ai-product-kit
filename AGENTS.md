@@ -13,10 +13,10 @@
 |阶段|阅读|执行重点|
 |---|---|---|
 |0|[需求](docs/discovery.md) 与 [访谈](docs/brief.md)|识别矛盾和关键缺口|
-|1|[架构](docs/engineering.md) 与 [开发插件](plugins/product-engineering/README.md)|接口、验证计划、预算和拆轮|
-|2-N|[示例](docs/starter.md) 与 [验收](docs/verification.md)|逐轮交付可验证的业务能力|
+|1|[架构](docs/engineering.md) 与 [接口设计](plugins/product-engineering/skills/product-api/SKILL.md)|接口、验证计划、预算和拆轮|
+|2-N|[开发工程](docs/starter.md) 与 [验收](docs/verification.md)|逐轮交付可验证的业务能力|
 |3-0、3-N|[交互](docs/interface.md)|先确认代表页面，再联调与复测|
-|4|[评审](docs/review.md) 与 [发布](docs/cloud.md)|先核对环境、授权和费用，再发布|
+|4|[评审](docs/review.md) 与 [本机发布](docs/operations.md)|先核对环境、授权和费用，再发布|
 |5|[交接](docs/handoff.md)|从全新环境复现并记录限制|
 
 ## 边界

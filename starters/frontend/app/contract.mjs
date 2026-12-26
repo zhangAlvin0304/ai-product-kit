@@ -1,9 +1,13 @@
-export function allowed(method, path) {
+export function allowed(method, path, extra = '') {
   return method === 'GET'
-    ? path === 'me' || /^jobs\/[0-9a-f]{32}$/.test(path) || /^history(\/[0-9a-f]{32})?$/.test(path)
+    ? path === 'contract' ||
+        path === 'me' ||
+        /^jobs\/[0-9a-f]{32}$/.test(path) ||
+        /^history(\/[0-9a-f]{32})?$/.test(path)
     : method === 'POST' &&
         (/^jobs\/[0-9a-f]{32}\/cancel$/.test(path) ||
-          ['jobs', 'generate', 'stream', 'login', 'logout'].includes(path));
+          ['jobs', 'login', 'logout'].includes(path) ||
+          (['generate', 'stream'].includes(path) && extra.split(',').includes(path)));
 }
 export async function* events(stream) {
   const reader = stream.pipeThrough(new TextDecoderStream()).getReader();

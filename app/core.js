@@ -2,10 +2,10 @@
 (function (ctx) {
   'use strict';
   const CHECKS = [
-    '业务负责人复核了样本、标签和高风险边界',
+    '业务负责人复核了样本、预期结果和失败边界',
     '使用独立留出集复测，覆盖线上常见场景和近期异常',
     '数据授权、脱敏和保留期限已经确认',
-    '已演练关闭自动处理并切回人工队列',
+    '已演练停止试点和恢复原有流程',
   ];
   const fields = [
     'name',
@@ -26,6 +26,8 @@
     return {
       version: 1,
       demo: false,
+      mode: 'single',
+      riskEnabled: false,
       name: '新产品',
       audience: '',
       problem: '',
@@ -67,6 +69,8 @@
     return {
       ...blank(),
       demo: true,
+      mode: 'paired',
+      riskEnabled: true,
       name: '售后工单分流',
       audience: '一线客服和当班主管',
       problem:
@@ -126,9 +130,23 @@
       fail('项目版本、数据标记或样本数量（最多 1000 条）');
     const p = blank();
     p.demo = raw.demo;
+    const legacy = raw.mode === undefined && raw.riskEnabled === undefined;
+    p.mode = legacy ? 'paired' : raw.mode;
+    p.riskEnabled = legacy ? true : raw.riskEnabled;
+    if (!['single', 'paired'].includes(p.mode) || typeof p.riskEnabled !== 'boolean')
+      fail('评审模式或风险开关');
+    if (p.mode === 'single' && raw.items.some((r) => r?.a !== undefined))
+      fail('单方案含有基线结果，请选择双方案');
     for (const key of fields) {
       const short = ['name', 'baseline', 'candidate', 'review', 'owner'].includes(key);
-      p[key] = str(raw[key], key, short && key !== 'owner', short ? 60 : 3000);
+      const optional =
+        (key === 'baseline' && p.mode === 'single') || (key === 'review' && !p.riskEnabled);
+      p[key] = str(
+        optional ? (raw[key] ?? '') : raw[key],
+        key,
+        short && key !== 'owner' && !optional,
+        short ? 60 : 3000,
+      );
     }
     if (
       !Array.isArray(raw.checks) ||
@@ -163,7 +181,7 @@
         id,
         text: str(r.text, title + '输入', true),
         expected: str(r.expected, title + '正确标签', true, 60),
-        a: run(r.a, 'A'),
+        ...(p.mode === 'paired' ? { a: run(r.a, 'A') } : {}),
         b: run(r.b, 'B'),
         note: str(r.note ?? '', title + '备注'),
       };
@@ -188,11 +206,11 @@
       const out = r[key],
         equal = r.expected === out.label;
       if (equal) match++;
-      if (r.expected === p.review) {
+      if (p.riskEnabled && r.expected === p.review) {
         high++;
         if (!equal) missed++;
       }
-      if (out.label !== p.review) {
+      if (p.riskEnabled && out.label !== p.review) {
         auto++;
         if (equal) accurateAuto++;
       }
@@ -206,7 +224,7 @@
       missed,
       auto,
       accuracy: pct(match, n),
-      coverage: pct(auto, n),
+      coverage: p.riskEnabled ? pct(auto, n) : null,
       precision: pct(accurateAuto, auto),
       recall: pct(high - missed, high),
       latency: n ? times[Math.ceil(0.95 * n) - 1] : null,
@@ -214,7 +232,7 @@
     };
   }
   function assess(p) {
-    const a = metrics(p, 'a'),
+    const a = p.mode === 'paired' ? metrics(p, 'a') : null,
       b = metrics(p, 'b'),
       l = p.limits;
     const rules = [
@@ -228,7 +246,10 @@
       ['P95 耗时', b.n ? b.latency <= l.latency : null, '至多 ' + l.latency + ' ms'],
       ['千次成本', b.n ? b.cost <= l.cost : null, '至多 ¥' + l.cost],
     ];
-    const gaps = fields.filter((k) => !p[k]);
+    if (!p.riskEnabled) rules.shift();
+    const gaps = fields.filter(
+      (k) => !p[k] && !(k === 'baseline' && !a) && !(k === 'review' && !p.riskEnabled),
+    );
     const blocked = rules.some(([, ok]) => ok === false);
     const ready = rules.every(([, ok]) => ok === true);
     const complete = !gaps.length && p.checks.every(Boolean);
@@ -271,51 +292,55 @@
       goal: '预期改善',
       scope: '本期范围',
       excluded: '暂缓事项',
-      review: '人工复核标签',
+      ...(p.riskEnabled ? { review: '人工复核标签' } : {}),
       fallback: '异常与回退',
       owner: '决策责任人',
       evidence: '评测集来源',
       rollout: '试点与观察指标',
     }))
       lines.push('- **' + label + '**　' + text(p[k]));
-    lines.push(
-      '',
-      '## 评测结果',
-      '',
-      '| 方案 | 一致率 | 自动覆盖率 | 自动判定准确率 | 高风险漏转 | P95 耗时 | 千次成本 |',
-      '|---|---:|---:|---:|---:|---:|---:|',
-    );
+    const risk = p.riskEnabled;
+    const row = (values) => '| ' + values.join(' | ') + ' |';
+    const header = [
+      '方案',
+      '一致率',
+      ...(risk ? ['自动覆盖率', '自动判定准确率', '高风险漏转'] : []),
+      'P95 耗时',
+      '千次成本',
+    ];
+    lines.push('', '## 评测结果', '', row(header), row(header.map(() => '---')));
     for (const [name, m] of [
       [p.baseline, x.a],
       [p.candidate, x.b],
-    ])
-      lines.push(
-        '| ' +
-          [
+    ]) {
+      if (m)
+        lines.push(
+          row([
             text(name),
             fmt(m.accuracy, '%'),
-            fmt(m.coverage, '%'),
-            fmt(m.precision, '%'),
-            m.high ? m.missed + '/' + m.high : '缺少样本',
+            ...(risk
+              ? [
+                  fmt(m.coverage, '%'),
+                  fmt(m.precision, '%'),
+                  m.high ? m.missed + '/' + m.high : '缺少样本',
+                ]
+              : []),
             fmt(m.latency, ' ms', 2),
             fmt(m.cost, ' 元', 3),
-          ].join(' | ') +
-          ' |',
-      );
+          ]),
+        );
+    }
     lines.push('', '## 候选方案 · ' + x.state, '');
     for (const [k, ok, detail] of x.rules)
       lines.push(
         '- ' + k + '　' + detail + '（' + (ok === null ? '待补' : ok ? '达标' : '未达标') + '）',
       );
-    lines.push(
-      '',
-      '## 错误复盘',
-      '',
-      '| 编号 | 预期 | 基线 | 候选 | 原因及处理 |',
-      '|---|---|---|---|---|',
-    );
-    for (const r of p.items.filter((t) => t.expected !== t.b.label || t.expected !== t.a.label))
-      lines.push('| ' + [r.id, r.expected, r.a.label, r.b.label, r.note].map(text).join(' | ') + ' |');
+    const cols = ['编号', '预期', ...(x.a ? ['基线'] : []), '候选', '原因及处理'];
+    lines.push('', '## 错误复盘', '', row(cols), row(cols.map(() => '---')));
+    for (const r of p.items.filter(
+      (t) => t.expected !== t.b.label || (x.a && t.expected !== t.a.label),
+    ))
+      lines.push(row([r.id, r.expected, ...(x.a ? [r.a.label] : []), r.b.label, r.note].map(text)));
     lines.push(
       '',
       '## 人工确认',

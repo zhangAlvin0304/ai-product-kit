@@ -49,7 +49,7 @@ const btn = (id, text, ic, cls = '') =>
   text +
   '</button>';
 const nav = { board: '评测总览', brief: '需求定义', samples: '样本复核', review: '发布评审' };
-const labels = { match: '一致', risk: '高风险漏转', miss: '分流错误', extra: '多转人工' };
+const labels = { match: '一致', risk: '高风险漏转', miss: '结果不符', extra: '多转人工' };
 const linked =
   location.protocol === 'http:' && location.hostname === '127.0.0.1'
     ? new URLSearchParams(location.search).get('product')
@@ -59,8 +59,8 @@ let linkToken = null;
 let originalReview = null,
   reviewVersion = null,
   conflict = false;
-let p = K.sample(),
-  page = 'board',
+let p = K.blank(),
+  page = 'brief',
   filter = 'all',
   saved = '仅当前页面',
   dirty = false,
@@ -69,6 +69,7 @@ try {
   const snapshot = localStorage.getItem(key);
   if (snapshot) {
     p = K.validate(JSON.parse(snapshot));
+    if (p.items.length) page = 'board';
     saved = '本地已保存';
   } else saved = '本地工作区';
 } catch {}
@@ -103,7 +104,7 @@ function render() {
     btn('new', '新建项目', 'add') +
     btn('import', '导入项目', 'up') +
     btn('save', '导出 JSON', 'down') +
-    btn('reset', '载入演示', 'reset') +
+    (linked ? '' : btn('reset', '载入示例', 'reset')) +
     btn('help', '使用说明', 'help') +
     (linked ? btn('sync', '同步到产品', 'up') : '') +
     btn('home', '返回开发流程', 'box');
@@ -115,13 +116,16 @@ function render() {
     '</small>' +
     btn('manage', '项目', 'box', 'mobile') +
     btn('report', '导出评审', 'down', 'primary');
-  const title = { board: '方案对比', brief: '需求定义', samples: '样本复核', review: '发布评审' }[
-    page
-  ];
+  const title = {
+    board: x.a ? '方案对比' : '评测总览',
+    brief: '需求定义',
+    samples: '样本复核',
+    review: '发布评审',
+  }[page];
   const subtitle = {
-    board: '对比同一批样本上的质量、风险和运行成本。',
-    brief: '写下本轮要验证的假设，明确哪些情况必须交给人工。',
-    samples: '按同一输入记录两套方案的输出、耗时和单次成本。',
+    board: '查看本轮样本的质量、耗时和运行成本。',
+    brief: '写下本轮要解决的问题、成功标准和交付范围。',
+    samples: '按样本记录预期、实际结果、耗时和单次成本。',
     review: '对候选方案应用发布条件。工作台只生成评审建议。',
   }[page];
   const right = {
@@ -141,9 +145,28 @@ function render() {
     right[page] +
     '</div></div>' +
     { board: dashboard, samples: listView, brief: briefView, review: reviewView }[page](x);
+  if (page === 'brief') applyOptions();
 }
+function applyOptions() {
+  const form = $('brief');
+  if (!form) return;
+  for (const [key, toggle] of [
+    ['baseline', 'paired'],
+    ['review', 'riskEnabled'],
+  ]) {
+    const input = form.elements.namedItem(key);
+    input.disabled = !form.elements.namedItem(toggle).checked;
+    input.closest('label').hidden = input.disabled;
+    if (!input.disabled && !input.value.trim())
+      input.value = key === 'baseline' ? '现有流程' : '人工复核';
+  }
+}
+$('main').addEventListener('change', (e) => {
+  if (['paired', 'riskEnabled'].includes(e.target.name)) applyOptions();
+});
 function dashboard({ a, b, rules, state, blocked }) {
   function delta(k, suffix, scale = 1, digits = 1) {
+    if (!a) return k === 'accuracy' ? b.match + ' / ' + b.n + ' 条一致' : esc(p.candidate);
     if (a[k] === null || b[k] === null) return '暂无可比数据';
     const d = (b[k] - a[k]) * scale;
     return '较基线 ' + (d > 0 ? '+' : '') + K.fmt(d, suffix, digits);
@@ -172,6 +195,10 @@ function dashboard({ a, b, rules, state, blocked }) {
     ['precision', '自动判定准确率'],
     ['recall', '高风险召回率'],
   ];
+  if (!p.riskEnabled) {
+    stats[1] = ['flag', '结果不符', String(b.n - b.match), b.n + ' 条样本', ''];
+    bars.splice(1);
+  }
   const row = (v) =>
     '<div class="track"><div><i style="width:' +
     (v || 0) +
@@ -198,12 +225,11 @@ function dashboard({ a, b, rules, state, blocked }) {
       )
       .join('') +
     '</section>' +
-    '<section class="pair"><article class="card chart"><div class="cardtitle"><h2>质量对比</h2>' +
+    '<section class="pair"><article class="card chart"><div class="cardtitle"><h2>质量指标</h2>' +
     btn('help', '指标口径', 'help', 'link') +
     '</div>' +
-    '<div class="legend"><span class="baseline">A · ' +
-    esc(p.baseline) +
-    '</span><span>B · ' +
+    '<div class="legend">' +
+    (a ? '<span class="baseline">A · ' + esc(p.baseline) + '</span><span>B · ' : '<span>') +
     esc(p.candidate) +
     '</span></div>' +
     bars
@@ -212,7 +238,7 @@ function dashboard({ a, b, rules, state, blocked }) {
           '<div class="chartrow"><span>' +
           label +
           '</span><div>' +
-          row(a[k]) +
+          (a ? row(a[k]) : '') +
           row(b[k]) +
           '</div></div>',
       )
@@ -224,7 +250,7 @@ function dashboard({ a, b, rules, state, blocked }) {
     (b.missed
       ? '有 ' + b.missed + ' 条应转人工的样本被自动处理。'
       : !b.n
-        ? '从录入第一对方案结果开始。'
+        ? '从录入第一条样本开始。'
         : p.demo
           ? '模拟数据仅用于体验评审流程。'
           : '查看各项条件并核对人工确认记录。') +
@@ -262,11 +288,13 @@ function table(items, empty) {
       '<p class="empty">' + (p.items.length ? empty : '尚未录入样本，请点击“新增样本”。') + '</p>'
     );
   return (
-    '<div class="overflow"><table><thead><tr><th>样本输入</th><th>预期标签</th><th>A · 基线</th><th>B · 候选</th><th>判定</th><th></th></tr></thead><tbody>' +
+    '<div class="overflow"><table><thead><tr><th>样本输入</th><th>预期标签</th>' +
+    (p.mode === 'paired' ? '<th>A · 基线</th><th>B · 候选</th>' : '<th>实际结果</th>') +
+    '<th>判定</th><th></th></tr></thead><tbody>' +
     items
       .map((r) => {
         const i = p.items.indexOf(r),
-          type = K.kind(r, 'b', p.review);
+          type = K.kind(r, 'b', p.riskEnabled ? p.review : null);
         return (
           '<tr><td><button type="button" data-do="edit-' +
           i +
@@ -279,8 +307,7 @@ function table(items, empty) {
           '</span></button></td><td>' +
           esc(r.expected) +
           '</td><td>' +
-          esc(r.a.label) +
-          '</td><td>' +
+          (r.a ? esc(r.a.label) + '</td><td>' : '') +
           esc(r.b.label) +
           '</td><td>' +
           badge(labels[type], type === 'match' ? 'good' : type === 'risk' ? 'orange' : 'gold') +
@@ -297,14 +324,16 @@ function listView() {
   const items = p.items.filter(
     (r) =>
       filter === 'all' ||
-      (filter === 'bad' ? r.expected !== r.b.label : filter === K.kind(r, 'b', p.review)),
+      (filter === 'bad'
+        ? r.expected !== r.b.label
+        : filter === K.kind(r, 'b', p.riskEnabled ? p.review : null)),
   );
   return (
     '<section class="card cases"><div class="cardtitle"><div class="filters">' +
     [
       ['all', '全部'],
       ['bad', '候选错例'],
-      ['risk', '高风险漏转'],
+      ...(p.riskEnabled ? [['risk', '高风险漏转']] : []),
       ['match', '一致'],
     ]
       .map(([k, n]) => btn('filter-' + k, n, '', filter === k ? 'chosen' : ''))
@@ -341,14 +370,21 @@ const briefFields = {
   excluded: '暂缓事项',
   fallback: '异常与回退策略',
   baseline: '基线方案 A',
-  candidate: '候选方案 B',
+  candidate: '待评方案',
   review: '人工复核标签',
   evidence: '评测集来源与日期',
   rollout: '试点计划与停止条件',
 };
 function briefView() {
   return (
-    '<form class="card form" id="brief"><h2>产品决策记录</h2><p>文本字段可分次填写。更改人工复核标签会重新计算所有风险指标。</p><div class="grid">' +
+    '<form class="card form" id="brief"><h2>产品决策记录</h2><p>默认评估一个方案。已有样本时保留原评测模式。</p>' +
+    '<div class="review-options"><label class="tick"><input type="checkbox" name="paired" ' +
+    (p.mode === 'paired' ? 'checked ' : '') +
+    (p.items.length ? 'disabled' : '') +
+    '>与基线对比</label>' +
+    '<label class="tick"><input type="checkbox" name="riskEnabled" ' +
+    (p.riskEnabled ? 'checked' : '') +
+    '>检查高风险转人工</label></div><div class="grid">' +
     Object.entries(briefFields)
       .map(([k, n]) =>
         field(
@@ -367,7 +403,9 @@ function reviewView(x) {
   return (
     '<form id="review" class="card form"><div class="cardtitle"><h2>候选方案准入条件</h2>' +
     badge(x.state, x.blocked ? 'orange' : 'blue') +
-    '</div><p>至少一条应转人工样本，且高风险漏转必须为零。其余阈值由项目负责人在评测前约定。</p><div class="grid">' +
+    '</div><p>' +
+    (p.riskEnabled ? '至少一条应转人工样本，且高风险漏转必须为零。' : '') +
+    '在评测前约定下列阈值。</p><div class="grid">' +
     [
       ['accuracy', '最低一致率 (%)'],
       ['latency', '最高 P95 耗时 (ms)'],
@@ -413,8 +451,7 @@ function edit(i) {
   const r = p.items[i],
     run = (n, k) =>
       '<section><h3>' +
-      k.toUpperCase() +
-      ' · ' +
+      (p.mode === 'paired' ? k.toUpperCase() + ' · ' : '') +
       esc(n) +
       '</h3>' +
       field('输出标签', k, r?.[k].label) +
@@ -423,7 +460,7 @@ function edit(i) {
       field('单次成本 (元)', k + 'yuan', r?.[k].yuan, 'number') +
       '</div></section>';
   dialog(
-    r ? '复核样本 · ' + esc(r.id) : '新增配对样本',
+    r ? '复核样本 · ' + esc(r.id) : '新增样本',
     '<form id="item" data-row="' +
       i +
       '">' +
@@ -433,10 +470,10 @@ function edit(i) {
         'expected',
         r?.expected,
         'text',
-        '高风险样本填写“' + esc(p.review) + '”。',
+        p.riskEnabled ? '高风险样本填写“' + esc(p.review) + '”。' : '',
       ) +
       '<div class="grid comparison">' +
-      run(p.baseline, 'a') +
+      (p.mode === 'paired' ? run(p.baseline, 'a') : '') +
       run(p.candidate, 'b') +
       '</div>' +
       field('复盘笔记（可选）', 'note', r?.note, 'area') +
@@ -448,7 +485,7 @@ function edit(i) {
 function guide() {
   dialog(
     '使用说明与指标口径',
-    '<div class="guide"><p>先填需求与人工接管边界，再为同一输入记录两套方案的结果。演示项目使用虚构数据，新增或编辑样本后仍属于演示。新项目请从“新建项目”开始。</p>' +
+    '<div class="guide"><p>先填需求，再记录样本和结果。可在需求定义里启用基线对比和高风险检查。演示项目使用虚构数据，新增或编辑样本后仍属于演示。新项目请从“新建项目”开始。</p>' +
       '<dl>' +
       [
         ['标签一致率', '与预期标签相同的输出数 ÷ 全部样本数。按标签文本精确匹配。'],
@@ -481,6 +518,9 @@ function exportFile(mode) {
     return download(JSON.stringify(p, null, 2), name + '.json', 'application/json');
   if (mode === 'report') return download(K.report(p), name + '-评审.md', 'text/markdown');
   const brief = Object.entries(briefFields)
+    .filter(
+      ([k]) => !(k === 'baseline' && p.mode === 'single') && !(k === 'review' && !p.riskEnabled),
+    )
     .map(([k, v]) => '- ' + v + '　' + (p[k] || '待澄清'))
     .join('\n');
   const task = [
@@ -489,11 +529,13 @@ function exportFile(mode) {
     '## 需求输入',
     brief,
     '## 实现顺序',
-    '1. 确认数据来源、输出标签和人工入口。先处理一个脱敏输入，提供可复现的启动方式。\n2. 在同一组样本上运行基线和候选方案。保存两个结果、耗时和费用，用样本编号关联。\n3. 检查缺失字段、超时、重复提交、越权和依赖中断，确认能回到人工流程。\n4. 按下列条件提交评审，记录未通过的样本、修改内容和复测结果。实际发布需负责人另行批准。',
+    '1. 确认数据来源、输出和回退路径。先处理一个脱敏输入，提供可复现的启动方式。\n2. 运行已选择的方案。保存结果、耗时和费用，用样本编号关联。\n3. 检查缺失字段、超时、重复提交、越权和依赖中断，确认能恢复原有流程。\n4. 按下列条件提交评审，记录未通过的样本、修改内容和复测结果。实际发布需负责人另行批准。',
     '## 验收要求',
     '- 至少 ' +
       p.limits.minimum +
-      ' 条样本，包含应转人工的输入，漏转为零。\n- 一致率至少 ' +
+      ' 条样本' +
+      (p.riskEnabled ? '，包含应转人工的输入，漏转为零' : '') +
+      '。\n- 一致率至少 ' +
       p.limits.accuracy +
       '%，P95 耗时不超过 ' +
       p.limits.latency +
@@ -591,7 +633,7 @@ async function route(id) {
     filter = id.slice(7);
     render();
   } else if (id === 'reset') change(K.sample());
-  else if (id === 'new') change(K.blank());
+  else if (id === 'new') change({ ...K.blank(), name: linked || '新产品' });
   else if (id === 'import') $('importer').click();
 }
 document.addEventListener('click', (e) => {
@@ -619,7 +661,15 @@ document.addEventListener('submit', (e) => {
     n = structuredClone(p);
   let msg = '已保存';
   if (form.id === 'brief') {
-    for (const k in briefFields) n[k] = data[k];
+    if (!p.items.length) n.mode = data.paired ? 'paired' : 'single';
+    n.riskEnabled = !!data.riskEnabled;
+    if (
+      p.riskEnabled &&
+      !n.riskEnabled &&
+      !confirm('将取消高风险漏转阻断，并清空人工确认。确定该项目无需转人工规则？')
+    )
+      return;
+    for (const k in briefFields) if (k in data) n[k] = data[k];
     if (JSON.stringify(n) !== JSON.stringify(p)) n.checks.fill(false);
   }
   if (form.id === 'review') {
@@ -641,7 +691,7 @@ document.addEventListener('submit', (e) => {
       text: data.text,
       expected: data.expected,
       note: data.note,
-      a: run('a'),
+      ...(p.mode === 'paired' ? { a: run('a') } : {}),
       b: run('b'),
     };
     if (i === -1) n.items.push(row);

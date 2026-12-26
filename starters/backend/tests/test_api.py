@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 sandbox = tempfile.TemporaryDirectory()
 os.environ.update(
     MODE="local",
+    EXTRA_APIS="generate,stream",
     REST_BASE="",
     DB_FILE=str(Path(sandbox.name) / "db"),
     SESSION_SECRET="",
@@ -173,3 +174,51 @@ def test_contract(c):
     validate(Plan.model_validate(DEMO))
     with pytest.raises(ValueError):
         Plan.model_validate({})
+
+
+def test_job_success(c):
+    import time
+
+    from product import PROBE_INPUTS, encode
+
+    rid = (
+        c.post("/api/jobs", json={"inputs": PROBE_INPUTS, "request_id": "a" * 32})
+        .raise_for_status()
+        .json()["id"]
+    )
+    for _ in range(100):
+        state = c.get("/api/jobs/" + rid).raise_for_status().json()
+        if state["state"] == "done":
+            break
+        time.sleep(0.1)
+    assert state["state"] == "done"
+    row = c.get("/api/history/" + state["result"]["id"]).json()
+    assert row["text"] == encode(PROBE_INPUTS)
+    assert row["demo"] and all(row[k] == v for k, v in DEMO.items())
+
+
+def test_job_invalid(c):
+    for data in [{"text": "  "}, {"inputs": {"bad": "x"}}, {"inputs": {}, "text": "a"}]:
+        assert (
+            c.post("/api/jobs", json={**data, "request_id": "b" * 32}).status_code
+            == 422
+        )
+    assert c.get("/api/me").json()["generated"] == 0
+
+
+def test_default_routes(tmp_path):
+    import subprocess
+    import sys
+
+    check = """from fastapi.testclient import TestClient
+import main
+c=TestClient(main.app)
+assert c.get('/api/contract').json()['fields']
+for path in ['generate','stream']:
+    assert c.post('/api/'+path,json={'text':'x'}).status_code==404
+"""
+    subprocess.run(
+        [sys.executable, "-c", check],
+        env=dict(os.environ, DB_FILE=str(tmp_path / "local.db"), EXTRA_APIS=""),
+        check=True,
+    )

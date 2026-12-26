@@ -20,6 +20,7 @@ article {
   overflow-wrap: anywhere;
 }
 input,
+select,
 textarea {
   display: block;
   width: 100%;

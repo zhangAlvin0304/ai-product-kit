@@ -5,7 +5,12 @@ test('route isolation', () => {
   for (const path of ['../history', 'history/abc', 'history?user=2', 'https://outside', 'login'])
     assert.equal(allowed('GET', path), false);
   assert.ok(allowed('GET', 'history'));
-  assert.ok(allowed('POST', 'stream'));
+  assert.ok(allowed('GET', 'contract'));
+  assert.ok(allowed('POST', 'jobs'));
+  for (const path of ['generate', 'stream']) {
+    assert.equal(allowed('POST', path), false);
+    assert.ok(allowed('POST', path, path));
+  }
 });
 test('stream packets across byte boundaries', async () => {
   const stream = new ReadableStream({

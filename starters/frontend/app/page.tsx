@@ -3,6 +3,22 @@ import { useState, useEffect, useRef, useEffectEvent } from 'react';
 
 import product from './product.json';
 
+type Control = {
+  type: string;
+  title: string;
+  description?: string;
+  control?: string;
+  format?: string;
+  minLength?: number;
+  maxLength?: number;
+  minimum?: number;
+  maximum?: number;
+  enum?: string[];
+};
+type Contract = { fields: Record<string, Control>; required: string[] };
+function display(v: unknown) {
+  return v == null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+}
 type SavedItem = {
   [key: string]: unknown;
   id: string;
@@ -26,7 +42,8 @@ export default function Page() {
   const [login, setLogin] = useState(false),
     [privateMode, setPrivate] = useState(false);
   const [message, setMessage] = useState('正在读取…'),
-    [text, setText] = useState(''),
+    [values, setValues] = useState<Record<string, string>>({}),
+    [schema, setSchema] = useState<Contract>({ fields: {}, required: [] }),
     [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const active = useRef('');
@@ -42,6 +59,8 @@ export default function Page() {
       }
       if (!r.ok) throw Error();
       const data = await r.json();
+      const contract = await (await request('contract')).json();
+      setSchema(contract);
       setItems(data.items);
       setPrivate(data.login);
       setLogin(false);
@@ -73,12 +92,18 @@ export default function Page() {
           setItems((prev) =>
             [data.result, ...prev.filter((x) => x.id !== data.result.id)].slice(0, 30),
           );
-          setText('');
+          setValues({});
           setMessage('已保存');
           break;
         }
         if (['cancelled', 'interrupted', 'failed'].includes(data.state)) {
-          setText(data.text || '');
+          if (Object.keys(schema.fields).join() === 'text') setValues({ text: data.text || '' });
+          else if (data.text)
+            setValues(
+              Object.fromEntries(
+                Object.entries(JSON.parse(data.text)).map(([key, v]) => [key, String(v)]),
+              ),
+            );
           setMessage(
             data.state === 'cancelled'
               ? '任务已取消，已发送的调用可能产生费用'
@@ -110,6 +135,15 @@ export default function Page() {
     setBusy(true);
     setMessage('正在提交…');
     try {
+      const inputs = Object.fromEntries(
+        Object.entries(schema.fields)
+          .filter(([key]) => values[key]?.trim())
+          .map(([key, f]) => [
+            key,
+            ['integer', 'number'].includes(f.type) ? Number(values[key]) : values[key].trim(),
+          ]),
+      );
+      const text = JSON.stringify(inputs);
       const digest = Array.from(
         new Uint8Array(
           await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text.trim())),
@@ -118,7 +152,7 @@ export default function Page() {
       const prev = sessionStorage.getItem('request')?.split('/');
       const request_id = prev?.[0] === digest ? prev[1] : crypto.randomUUID().replaceAll('-', '');
       sessionStorage.setItem('request', digest + '/' + request_id);
-      const response = await request('jobs', { text, request_id });
+      const response = await request('jobs', { inputs, request_id });
       const data = await response.json();
       sessionStorage.removeItem('request');
       await watch(data.id);
@@ -135,7 +169,7 @@ export default function Page() {
       sessionStorage.removeItem('request');
       setCode('');
       setItems([]);
-      setText('');
+      setValues({});
       await load();
     } catch (e) {
       setMessage(e instanceof Error ? e.message : '操作失败');
@@ -178,24 +212,72 @@ export default function Page() {
               void run();
             }}
           >
-            <label htmlFor="task">{product.label}</label>
-            <textarea
-              id="task"
-              rows={4}
-              placeholder={product.placeholder}
-              maxLength={2000}
-              disabled={busy}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-            />
+            {Object.entries(schema.fields).map(([key, f]) => {
+              const id = key === 'text' ? 'task' : 'field-' + key;
+              const props = {
+                id,
+                name: key,
+                required: schema.required.includes(key),
+                disabled: busy,
+                value: values[key] ?? '',
+                placeholder: f.description,
+                onChange: (
+                  e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>,
+                ) => setValues((prev) => ({ ...prev, [key]: e.target.value })),
+              };
+              return (
+                <div key={key}>
+                  <label htmlFor={id}>{f.title}</label>
+                  {f.enum ? (
+                    <select {...props}>
+                      <option value="">请选择</option>
+                      {f.enum.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  ) : f.control === 'textarea' ? (
+                    <textarea {...props} rows={4} minLength={f.minLength} maxLength={f.maxLength} />
+                  ) : (
+                    <input
+                      {...props}
+                      type={
+                        f.format === 'uri' || f.control === 'url'
+                          ? 'url'
+                          : ['integer', 'number'].includes(f.type)
+                            ? 'number'
+                            : 'text'
+                      }
+                      step={f.type === 'integer' ? 1 : 'any'}
+                      min={f.minimum}
+                      max={f.maximum}
+                      minLength={f.minLength}
+                      maxLength={f.maxLength}
+                    />
+                  )}
+                </div>
+              );
+            })}
             <div className="flex items-center justify-between">
-              <small>{text.length} / 2000</small>
+              <small>
+                {schema.fields.text?.maxLength
+                  ? (values.text || '').length + ' / ' + schema.fields.text.maxLength
+                  : ''}
+              </small>
               {busy ? (
                 <button type="button" disabled={!job} onClick={cancel}>
                   取消任务
                 </button>
               ) : (
-                <button disabled={!text.trim()}>{product.button}</button>
+                <button
+                  disabled={
+                    !Object.keys(schema.fields).length ||
+                    schema.required.some((key) => !values[key]?.trim())
+                  }
+                >
+                  {product.button}
+                </button>
               )}
             </div>
           </form>
@@ -219,7 +301,7 @@ export default function Page() {
               <h3 className="my-3 font-semibold">{r.text}</h3>
               {Object.entries(product.fields).map(([key, title]) => (
                 <p key={key}>
-                  {title}　{String(r[key] ?? '—')}
+                  {title}　{display(r[key])}
                 </p>
               ))}
               {r.review_hint && <p className="mt-2 font-semibold">{r.review_hint}</p>}

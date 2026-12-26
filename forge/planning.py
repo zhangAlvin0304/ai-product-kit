@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 
 from . import project as k
 
@@ -30,7 +31,7 @@ GUIDE = {
     ),
     "阶段2": (
         "用实际输入调用接口，查看错误、重启后的记录和用户隔离。",
-        "至少五条后端测试、实测读回、关键接口截图齐全。",
+        "核心与失败场景通过，实测读回，提供接口验证记录。",
     ),
     "阶段3-0": (
         "查看代表页面和空态、异常、恢复的路径。",
@@ -61,7 +62,7 @@ def prompts(p, s):
         "本轮只写文档，不生成产品代码。"
         if s in k.SKIP
         else "保留真实运行证据，未核验的操作不能判定为通过。",
-        "使用 bash kit.sh 方案 生成需求对照、可编辑提纲和交接表。",
+        "使用 bash kit.sh 方案 更新方案对照与本轮提纲。",
     ]
 
 
@@ -192,13 +193,29 @@ def plan(p):
     )
     if not k.api_only(p):
         table.append("3. 用真实浏览器联调，检查窄屏、断网与取消。")
-    k.atomic(directory / "材料提取.md", "\n".join(table))
-    k.put(
-        directory / "方案对照.md",
-        "\n".join(table) + "\n\n复核相同事项是否冲突。记录保留、调整或暂缓及理由。",
-    )
-    for src in (k.ROOT / "docs/templates").glob("*.md"):
-        k.put(directory / src.name, src.read_text().replace("{{产品}}", p.name))
+    path = directory / "方案对照.md"
+    start, end = "<!-- kit:source -->", "<!-- /kit:source -->"
+    previous = path.read_text() if path.exists() else ""
+    # Keep decisions for unchanged source rows, including older unmarked tables.
+    old = {}
+    for line in previous.splitlines():
+        parts = line.split("|")
+        if len(parts) == 7 and parts[0] == parts[-1] == "":
+            old[tuple(parts[1:3])] = line
+    for i, line in enumerate(table):
+        if line.endswith("|待复核| | |"):
+            table[i] = old.get(tuple(line.split("|")[1:3]), line)
+    current = start + "\n" + "\n".join(table) + "\n" + end
+    if previous:
+        k.atomic(p / ".kit/plans" / (str(time.time_ns()) + ".md"), previous)
+        if start in previous and end in previous.split(start, 1)[1]:
+            prefix, rest = previous.split(start, 1)
+            current = prefix + current + rest.split(end, 1)[1]
+        else:
+            current += "\n\n## 原有记录\n\n" + previous
+    else:
+        current += "\n\n## 补充决策\n\n记录保留、调整或暂缓及理由。"
+    k.atomic(path, current)
     s = k.state(p)["stage"]
     if s != "完成":
         kind = k.phase(s)
@@ -215,7 +232,8 @@ def plan(p):
             + goal
             + "\n\n"
             + (
-                directory
+                k.ROOT
+                / "docs/templates"
                 / (
                     "技术方案.md"
                     if kind in ("阶段1", "阶段2")
@@ -225,7 +243,9 @@ def plan(p):
                     if kind in ("阶段4", "阶段5")
                     else "需求确认.md"
                 )
-            ).read_text(),
+            )
+            .read_text()
+            .replace("{{产品}}", p.name),
         )
         if s not in k.SKIP:
             k.put(
@@ -236,11 +256,11 @@ def plan(p):
                 + GUIDE[kind][0]
                 + "\n\n"
                 + (
-                    "启动 /health，向 /api/generate 提交一条脱敏的业务样本，按编号查询历史。"
+                    "启动 /health，向 /api/jobs 提交脱敏样本并轮询至完成，按编号查询历史。"
                     if k.api_only(p)
                     else "打开当前阶段交付入口，输入脱敏的业务样本，确认结果保存并在刷新后读回。"
                 )
-                + "\n\n记录实际操作、截图、失败与恢复情况。",
+                + "\n\n记录实际操作、验证结果、失败与恢复情况。",
             )
     return (
         "已提取资料并补齐缺少的模板。请编辑 docs/规划 与本轮交付文件，关闭 [阻断] 项。"
@@ -321,31 +341,3 @@ def backup(p):
             z.write(p / "README.md", "README.md")
         z.write(k.ROOT / "docs/starter.md", "启动参考.md")
     return str(path)
-
-
-def reminder(p, date):
-    import uuid
-    from datetime import date as day
-    from datetime import timedelta
-
-    when = day.fromisoformat(date)
-    rows = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Product Kit//ZH"]
-    for days, label in [(30, "核对资源续期与预算"), (14, "轮换访问凭据并复验服务")]:
-        rows.extend(
-            [
-                "BEGIN:VEVENT",
-                "UID:" + uuid.uuid4().hex + "@product-kit",
-                "DTSTAMP:"
-                + __import__("time").strftime(
-                    "%Y%m%dT%H%M%SZ", __import__("time").gmtime()
-                ),
-                "DTSTART;VALUE=DATE:"
-                + (when - timedelta(days=days)).strftime("%Y%m%d"),
-                "SUMMARY:" + p.name + " " + label,
-                "END:VEVENT",
-            ]
-        )
-    rows += ["END:VCALENDAR", ""]
-    path = p / ".kit/提醒.ics"
-    path.write_bytes("\r\n".join(rows).encode())
-    return "可导入日历 " + str(path)

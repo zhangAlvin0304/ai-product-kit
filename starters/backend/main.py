@@ -19,7 +19,8 @@ from engine import ProviderError, generate
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from product import Inputs, encode
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from store import Store
 
 load_dotenv()
@@ -154,9 +155,30 @@ class Login(BaseModel):
     code: str = Field(min_length=1, max_length=128)
 
 
+@app.get("/api/contract")
+def contract(user: User):
+    schema = Inputs.model_json_schema()
+    return {"fields": schema["properties"], "required": schema.get("required", [])}
+
+
 class Submission(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
-    text: str = Field(min_length=1, max_length=2000)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    text: str = Field(min_length=1, max_length=8000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize(cls, value):
+        if not isinstance(value, dict):
+            raise ValueError("需要输入对象")
+        payload = dict(value)
+        if "inputs" in payload:
+            if "text" in payload:
+                raise ValueError("请只选择一种输入格式")
+            inputs = payload.pop("inputs")
+        else:
+            inputs = {"text": payload.get("text")}
+        payload["text"] = encode(inputs)
+        return payload
 
 
 @app.get("/health")
@@ -253,7 +275,13 @@ def run(owner, text):
     return {"id": db.write(owner, payload), **payload}
 
 
-@app.post("/api/generate")
+def optional(path):
+    if path in os.getenv("EXTRA_APIS", "").split(","):
+        return app.post("/api/" + path)
+    return lambda func: func
+
+
+@optional("generate")
 def submit(data: Submission, user: User):
     reserve(user[0])
     try:
@@ -262,7 +290,7 @@ def submit(data: Submission, user: User):
         raise HTTPException(502, str(e)) from None
 
 
-@app.post("/api/stream")
+@optional("stream")
 def stream(data: Submission, user: User):
     reserve(user[0])
 

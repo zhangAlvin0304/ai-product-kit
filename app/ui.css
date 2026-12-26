@@ -983,3 +983,7 @@ dd {
     margin-left: auto;
   }
 }
+.review-options {display:flex;flex-wrap:wrap;gap:4px 26px;margin-top:14px}
+#brief label[hidden]{display:none}
+.comparison section:only-child{grid-column:1/-1}
+.chartrow .track:only-child i{background:var(--brand,#117666)}

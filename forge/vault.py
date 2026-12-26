@@ -1,10 +1,9 @@
-"""Private local objects, immutable snapshots and restore into new paths only."""
+"""Local SQLite snapshots and restore into new paths only."""
 
 import argparse
 import hashlib
 import json
 import os
-import re
 import shutil
 import sqlite3
 import sys
@@ -21,30 +20,6 @@ def sha(path):
         for data in iter(lambda: f.read(1024 * 1024), b""):
             digest.update(data)
     return digest.hexdigest()
-
-
-def put(p, path):
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("请选择普通文件")
-    name = sha(path)
-    dest = p / ".kit/objects" / name
-    dest.parent.mkdir(exist_ok=True, parents=True)
-    if not dest.exists():
-        with dest.open("xb") as out, path.open("rb") as src:
-            shutil.copyfileobj(src, out)
-    if sha(dest) != name:
-        raise ValueError("文件校验不一致")
-    return name
-
-
-def get(p, name, target):
-    if not re.fullmatch("[a-f0-9]{64}", name):
-        raise ValueError("对象编号错误")
-    src = p / ".kit/objects" / name
-    if src.is_symlink() or sha(src) != name:
-        raise ValueError("对象已损坏")
-    with target.open("xb") as out, src.open("rb") as stream:
-        shutil.copyfileobj(stream, out)
 
 
 def snapshot(p):
@@ -89,18 +64,14 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument("product")
-    parser.add_argument("action", choices=["put", "get", "snapshot", "restore"])
+    parser.add_argument("action", choices=["snapshot", "restore"])
     parser.add_argument("args", nargs="*")
     a = parser.parse_args()
     p = k.select(a.product)
-    if len(a.args) != {"get": 2, "put": 1, "snapshot": 0, "restore": 2}[a.action]:
+    if len(a.args) != {"snapshot": 0, "restore": 2}[a.action]:
         parser.error("请核对文件或目标路径参数")
     if a.action == "snapshot":
         print(snapshot(p))
-    elif a.action == "put":
-        print(put(p, Path(a.args[0])))
-    elif a.action == "get":
-        get(p, a.args[0], Path(a.args[1]))
     else:
         name = a.args[0]
         if Path(name).name != name or Path(name).suffix not in (".db", ".zip"):

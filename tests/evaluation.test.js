@@ -101,3 +101,33 @@ test('命令行分别标识条件阻断和参数错误', () => {
   assert.equal(run('--invalid').status, 2);
   assert.equal(JSON.parse(run('--json').stdout).b.match, 10);
 });
+test('新项目默认只需一个方案，按风险开关选择准入规则', () => {
+  const p = {
+    ...sample(),
+    mode: 'single',
+    riskEnabled: false,
+    demo: false,
+    baseline: '',
+    review: '',
+    checks: [true, true, true, true],
+  };
+  p.items = p.items.map(({ a, ...r }) => r);
+  const s = validate(p);
+  assert.equal(assess(s).a, null);
+  assert.equal(assess(s).state, '可提交灰度评审');
+  assert.doesNotMatch(report(s).split('## 评测结果')[1], /高风险漏转|人工复核标签|基线 \|/);
+  s.riskEnabled = true;
+  s.review = '需拦截';
+  assert.equal(assess(s).state, '待补证据');
+  s.items[0].expected = s.review;
+  assert.equal(assess(s).state, '暂停发布');
+});
+test('旧配对项目保留风险门槛，不静默舍弃 A 列', () => {
+  const p = sample();
+  delete p.mode;
+  delete p.riskEnabled;
+  assert.equal(assess(validate(p)).state, '暂停发布');
+  assert.throws(() => validate({ ...p, mode: 'single', riskEnabled: false }));
+  assert.equal(blank().mode, 'single');
+  assert.equal(blank().riskEnabled, false);
+});

@@ -78,9 +78,29 @@ else:
         sys.exit(0)
     pid, port = json.loads(control.read_text())
     if op == "write":
-        print(query("/api/generate", {"text": sys.argv[2]})["id"])
+        sys.path.insert(0, str(Path.cwd() / "backend"))
+        from product import PROBE_INPUTS, encode
+
+        marker = sys.argv[2]
+        rid = query("/api/jobs", {"inputs": PROBE_INPUTS, "request_id": marker[:32]})[
+            "id"
+        ]
+        for _ in range(100):
+            row = query("/api/jobs/" + rid)
+            if row["state"] == "done":
+                break
+            time.sleep(0.1)
+        saved = row["result"]
+        if saved["text"] != encode(PROBE_INPUTS):
+            sys.exit(1)
+        (root / "expected.json").write_text(json.dumps([marker, saved]))
+        print(saved["id"])
     elif op == "read":
-        print(query("/api/history/" + sys.argv[2])["text"])
+        marker, saved = json.loads((root / "expected.json").read_text())
+        row = query("/api/history/" + sys.argv[2])
+        if saved.pop("id") != sys.argv[2] or row != saved:
+            sys.exit(1)
+        print(marker)
     elif op == "stop":
         try:
             os.kill(pid, signal.SIGTERM)

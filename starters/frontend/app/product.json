@@ -1,7 +1,5 @@
 {
   "title": "我的产品",
-  "label": "任务内容",
-  "placeholder": "输入任务及所需材料",
   "button": "提交任务",
   "history": "最近记录",
   "fields": {
