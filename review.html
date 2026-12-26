@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta name="referrer" content="no-referrer" />
+    <title>AI Product Kit · 产品评审工作台</title>
+    <link rel="stylesheet" href="app/ui.css" />
+    <script src="app/core.js" defer></script>
+    <script src="app/workspace.js" defer></script>
+  </head>
+  <body>
+    <aside>
+      <a
+        href="index.html"
+        style="color: inherit; text-decoration: none"
+        class="brand"
+        title="返回全生命周期工具包"
+      >
+        <svg viewBox="0 0 32 32" width="29" height="29" aria-hidden="true">
+          <path fill="#90a8ff" d="M16 1 31 9 16 17 1 9Z" />
+          <path fill="#5676ff" d="m1 13 15 8 15-8v6l-15 8-15-8Z" />
+          <path fill="#c6f6e9" d="m1 23 15 8 15-8-4-2-11 6-11-6Z" /></svg
+        >AI Product Kit
+      </a>
+      <div class="sidebody">
+        <div class="group">项目工作区</div>
+        <nav id="pages" aria-label="工作区导航"></nav>
+        <div id="files"></div>
+      </div>
+      <div class="byline">
+        <b>ZA</b><span>zhangAlvin0304<small>产品工作台</small></span>
+      </div>
+    </aside>
+    <div id="workspace">
+      <header>
+        <div id="crumb"></div>
+        <div id="actions"></div>
+      </header>
+      <main id="main"></main>
+    </div>
+    <input type="file" accept=".json" id="importer" hidden />
+    <dialog id="dialog" aria-labelledby="dlgtitle"></dialog>
+    <div id="toast" role="status" hidden></div>
+    <noscript>请在启用 JavaScript 的浏览器中打开。</noscript>
+  </body>
+</html>

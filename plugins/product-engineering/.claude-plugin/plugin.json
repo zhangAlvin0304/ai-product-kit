@@ -1,0 +1,9 @@
+{
+  "name": "product-engineering",
+  "description": "把产品需求落到可测的 AI 服务与交互界面。",
+  "version": "1.0.0",
+  "author": {
+    "name": "AI Product Kit"
+  },
+  "license": "UNLICENSED"
+}

@@ -3,41 +3,61 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="color-scheme" content="light" />
-    <meta name="referrer" content="no-referrer" />
-    <title>AI Product Kit · 产品评审工作台</title>
-    <link rel="stylesheet" href="app/ui.css" />
-    <script src="app/core.js" defer></script>
-    <script src="app/workspace.js" defer></script>
+    <title>AI Product Kit · AI 产品全生命周期开发工具包</title>
+    <link rel="stylesheet" href="app/lifecycle.css" />
+    <script defer src="app/lifecycle.js"></script>
   </head>
   <body>
-    <aside>
-      <div class="brand">
-        <svg viewBox="0 0 32 32" width="29" height="29" aria-hidden="true">
-          <path fill="#90a8ff" d="M16 1 31 9 16 17 1 9Z" />
-          <path fill="#5676ff" d="m1 13 15 8 15-8v6l-15 8-15-8Z" />
-          <path fill="#c6f6e9" d="m1 23 15 8 15-8-4-2-11 6-11-6Z" /></svg
-        >AI Product Kit
+    <header>
+      <div class="bar">
+        <a class="logo" href="index.html"
+          ><svg viewBox="0 0 32 32" width="29" aria-hidden="true">
+            <path fill="#829aff" d="M16 1 31 9 16 17 1 9Z" />
+            <path fill="#405ee9" d="m1 13 15 8 15-8v6l-15 8-15-8Z" />
+            <path fill="#80d5c5" d="m1 23 15 8 15-8-4-2-11 6-11-6Z" /></svg
+          >AI Product Kit</a
+        >
+        <div class="links">
+          <span id="conn">离线浏览</span><a href="review.html" id="demo">评审演示 ↗</a>
+        </div>
       </div>
-      <div class="sidebody">
-        <div class="group">项目工作区</div>
-        <nav id="pages" aria-label="工作区导航"></nav>
-        <div id="files"></div>
+    </header>
+    <main>
+      <div class="intro">
+        <div>
+          <p class="eyebrow">PRODUCT DEVELOPMENT &nbsp; / &nbsp; 01 — 07</p>
+          <h1>AI 产品全生命周期开发工具包</h1>
+          <p id="desc">选择阶段查看开发任务、交付材料和验收方法。</p>
+        </div>
+        <div id="switch" hidden>
+          <select id="projects" aria-label="选择产品"></select
+          ><button id="create">＋ 新建</button>
+        </div>
       </div>
-      <div class="byline">
-        <b>ZA</b><span>zhangAlvin0304<small>产品工作台</small></span>
+      <div id="rail" role="navigation" aria-label="选择开发阶段"></div>
+      <div class="grid">
+        <section id="detail"></section>
+        <div class="side">
+          <section id="status"></section>
+          <section class="review">
+            <div class="kicker">AI 评测</div>
+            <h2>产品评审工作台</h2>
+            <p id="hint">用 12 条模拟工单比较两个方案，找出需要人工接管的高风险样本。</p>
+            <a id="review" href="review.html">打开评审工作台　→</a>
+          </section>
+        </div>
       </div>
-    </aside>
-    <div id="workspace">
-      <header>
-        <div id="crumb"></div>
-        <div id="actions"></div>
-      </header>
-      <main id="main"></main>
-    </div>
-    <input type="file" accept=".json" id="importer" hidden />
-    <dialog id="dialog" aria-labelledby="dlgtitle"></dialog>
+      <footer>AI Product Kit　·　项目数据保存在本机 <a href="README.md">使用说明 ↗</a></footer>
+    </main>
+    <dialog id="dialog">
+      <form method="dialog">
+        <h2>创建产品</h2>
+        <label>产品名称<input id="product" maxlength="60" required autocomplete="off" /></label>
+        <div>
+          <button type="button" id="cancel">取消</button> <button class="primary">确认创建</button>
+        </div>
+      </form>
+    </dialog>
     <div id="toast" role="status" hidden></div>
-    <noscript>请在启用 JavaScript 的浏览器中打开。</noscript>
   </body>
 </html>

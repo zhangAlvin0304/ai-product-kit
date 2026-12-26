@@ -50,7 +50,13 @@ const btn = (id, text, ic, cls = '') =>
   '</button>';
 const nav = { board: '评测总览', brief: '需求定义', samples: '样本复核', review: '发布评审' };
 const labels = { match: '一致', risk: '高风险漏转', miss: '分流错误', extra: '多转人工' };
-const key = 'apk.workspace.1';
+const linked =
+  location.protocol === 'http:' && location.hostname === '127.0.0.1'
+    ? new URLSearchParams(location.search).get('product')
+    : null;
+const key = 'apk.workspace.1' + (linked ? ':' + linked : '');
+let linkToken = null;
+let originalReview = null;
 let p = K.sample(),
   page = 'board',
   filter = 'all',
@@ -95,7 +101,9 @@ function render() {
     btn('import', '导入项目', 'up') +
     btn('save', '导出 JSON', 'down') +
     btn('reset', '载入演示', 'reset') +
-    btn('help', '使用说明', 'help');
+    btn('help', '使用说明', 'help') +
+    (linked ? btn('sync', '同步到产品', 'up') : '') +
+    btn('home', '返回开发流程', 'box');
   $('crumb').innerHTML =
     icon('box') + '<span>' + esc(p.name) + '</span><i>/</i><b>' + nav[page] + '</b>';
   $('actions').innerHTML =
@@ -104,7 +112,9 @@ function render() {
     '</small>' +
     btn('manage', '项目', 'box', 'mobile') +
     btn('report', '导出评审', 'down', 'primary');
-  const title = { board: '方案对比', brief: '需求定义', samples: '样本复核', review: '发布评审' }[page];
+  const title = { board: '方案对比', brief: '需求定义', samples: '样本复核', review: '发布评审' }[
+    page
+  ];
   const subtitle = {
     board: '对比同一批样本上的质量、风险和运行成本。',
     brief: '写下本轮要验证的假设，明确哪些情况必须交给人工。',
@@ -160,7 +170,11 @@ function dashboard({ a, b, rules, state, blocked }) {
     ['recall', '高风险召回率'],
   ];
   const row = (v) =>
-    '<div class="track"><div><i style="width:' + (v || 0) + '%"></i></div><b>' + pct(v) + '</b></div>';
+    '<div class="track"><div><i style="width:' +
+    (v || 0) +
+    '%"></i></div><b>' +
+    pct(v) +
+    '</b></div>';
   const errors = p.items.filter((r) => r.expected !== r.b.label);
   return (
     '<section class="cards">' +
@@ -241,7 +255,9 @@ function dashboard({ a, b, rules, state, blocked }) {
 }
 function table(items, empty) {
   if (!items.length)
-    return '<p class="empty">' + (p.items.length ? empty : '尚未录入样本，请点击“新增样本”。') + '</p>';
+    return (
+      '<p class="empty">' + (p.items.length ? empty : '尚未录入样本，请点击“新增样本”。') + '</p>'
+    );
   return (
     '<div class="overflow"><table><thead><tr><th>样本输入</th><th>预期标签</th><th>A · 基线</th><th>B · 候选</th><th>判定</th><th></th></tr></thead><tbody>' +
     items
@@ -409,7 +425,13 @@ function edit(i) {
       i +
       '">' +
       field('输入内容', 'text', r?.text, 'area') +
-      field('预期标签', 'expected', r?.expected, 'text', '高风险样本填写“' + esc(p.review) + '”。') +
+      field(
+        '预期标签',
+        'expected',
+        r?.expected,
+        'text',
+        '高风险样本填写“' + esc(p.review) + '”。',
+      ) +
       '<div class="grid comparison">' +
       run(p.baseline, 'a') +
       run(p.candidate, 'b') +
@@ -452,7 +474,8 @@ function download(body, file, mime) {
 }
 function exportFile(mode) {
   const name = p.name.replace(/[^\p{L}\p{N}_-]+/gu, '-') || 'project';
-  if (mode === 'save') return download(JSON.stringify(p, null, 2), name + '.json', 'application/json');
+  if (mode === 'save')
+    return download(JSON.stringify(p, null, 2), name + '.json', 'application/json');
   if (mode === 'report') return download(K.report(p), name + '-评审.md', 'text/markdown');
   const brief = Object.entries(briefFields)
     .map(([k, v]) => '- ' + v + '　' + (p[k] || '待澄清'))
@@ -487,13 +510,38 @@ function change(next) {
   render();
   scrollTo(0, 0);
 }
-function route(id) {
+async function route(id) {
   if (id === 'close') {
     $('dialog').close();
     return;
   }
   if (id === 'help') {
     guide();
+    return;
+  }
+  if (id === 'home') {
+    location.href = 'index.html' + (linked ? '?product=' + encodeURIComponent(linked) : '');
+    return;
+  }
+  if (id === 'sync') {
+    if (!linkToken || dirty || p.demo || p.name !== linked) {
+      toast('请先保存非演示项目，名称须为 ' + linked);
+      return;
+    }
+    if (!confirm('将评审记录和需求写入 ' + linked + '，并替换该项目上次同步的文件？')) return;
+    try {
+      const response = await fetch('/action', {
+        method: 'POST',
+        headers: { 'X-Kit': linkToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op: 'review', name: linked, data: p, base: originalReview }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error);
+      originalReview = result.product.review;
+      toast('已同步 · ' + result.msg);
+    } catch (e) {
+      toast(e.message);
+    }
     return;
   }
   if (id === 'manage') {
@@ -566,7 +614,11 @@ document.addEventListener('submit', (e) => {
   }
   if (form.id === 'item') {
     const i = Number(form.dataset.row);
-    const run = (k) => ({ label: data[k], ms: Number(data[k + 'ms']), yuan: Number(data[k + 'yuan']) });
+    const run = (k) => ({
+      label: data[k],
+      ms: Number(data[k + 'ms']),
+      yuan: Number(data[k + 'yuan']),
+    });
     const row = {
       id: n.items[i]?.id || 'S' + Date.now(),
       text: data.text,
@@ -600,3 +652,31 @@ window.addEventListener('beforeunload', (ev) => {
   }
 });
 render();
+if (linked) {
+  (async () => {
+    try {
+      const data = await (await fetch('/state')).json();
+      const current = data.products.find((x) => x.name === linked);
+      if (!current) throw Error();
+      linkToken = data.token;
+      originalReview = current.review;
+      if (!p.items.length) {
+        page = 'brief';
+        render();
+      }
+      if (
+        !localStorage.getItem(key) ||
+        (originalReview &&
+          JSON.stringify(p) !== JSON.stringify(originalReview) &&
+          confirm('项目文件与浏览器草稿不同。是否读取项目文件并替换草稿？'))
+      ) {
+        p = K.validate(originalReview || { ...K.blank(), name: linked });
+        page = p.items.length ? 'board' : 'brief';
+        persist();
+        render();
+      }
+    } catch {
+      toast('未连接到产品，请确认本地工作台正在运行');
+    }
+  })();
+}

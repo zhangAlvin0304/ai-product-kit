@@ -1,0 +1,46 @@
+@import 'tailwindcss';
+body {
+  color: #162d31;
+  background: #f2f7f5;
+  font-family: system-ui, sans-serif;
+  line-height: 1.65;
+}
+strong,
+small,
+[role='status'] {
+  color: #14685b;
+}
+form,
+article {
+  background: white;
+  padding: 24px;
+  border: 1px solid #dbe6df;
+  border-radius: 16px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+input,
+textarea {
+  display: block;
+  width: 100%;
+  border: 1px solid #c7d7d2;
+  padding: 12px;
+  border-radius: 10px;
+  margin: 12px 0;
+}
+button {
+  background: #115f54;
+  color: white;
+  cursor: pointer;
+  padding: 10px 18px;
+  border-radius: 10px;
+  min-height: 44px;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+:focus-visible {
+  outline: 3px solid #328573;
+  outline-offset: 4px;
+}
