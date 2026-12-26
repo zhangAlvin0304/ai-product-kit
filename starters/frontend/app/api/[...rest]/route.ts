@@ -7,7 +7,7 @@ async function proxy(req: NextRequest, ctx: Context) {
   const path = (await ctx.params).rest.join('/');
   const deny = (status: number) =>
     Response.json({ detail: '请求未完成，请核对服务和输入' }, { status });
-  if (!allowed(req.method, path, process.env.EXTRA_APIS)) return deny(404);
+  if (!allowed(req.method, path)) return deny(404);
   const host = req.headers.get('host') || '';
   const loopback = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/.test(host);
   const origin =

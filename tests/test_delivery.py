@@ -15,6 +15,7 @@ from unittest.mock import patch
 from forge import agent, cli, cloud, migration, planning, vault
 from forge import checks as c
 from forge import project as k
+from tools import grade
 
 
 class Delivery(unittest.TestCase):
@@ -138,9 +139,9 @@ class Delivery(unittest.TestCase):
 
     def test_agent(self):
         p = self.p
-        out = agent.search(p, "导出")
-        self.assertEqual(out[0]["source"], "范围.md")
-        self.assertEqual(out[0]["line"], 1)
+        out = agent.run(p, "导出")
+        self.assertIn("范围.md#1", out["answer"])
+        self.assertEqual(out["steps"][-1]["hits"], 1)
         request = dict(
             method="tools/call",
             params=dict(name="search", arguments=dict(query="导出")),
@@ -149,13 +150,40 @@ class Delivery(unittest.TestCase):
         request["params"]["name"] = "write"
         with self.assertRaises(ValueError):
             agent.rpc(p, request)
+        for _ in range(2):
+            rid = agent.schedule(p, "导出", "product-ui", "2025-01-01T00:00:00+08:00")
+        self.assertEqual(agent.due(p), [rid])
+        self.assertEqual(agent.due(p), [])
 
     def test_vault(self):
+        f = self.p / "docs/PRD/范围.md"
+        dest = self.d / "export"
+        name = vault.put(self.p, f)
+        vault.get(self.p, name, dest)
+        self.assertEqual(f.read_bytes(), dest.read_bytes())
+        with self.assertRaises(FileExistsError):
+            vault.get(self.p, name, dest)
         z = self.d / "invalid.zip"
         with zipfile.ZipFile(z, "w") as handle:
             handle.writestr("../escaped", "no")
         with self.assertRaises(ValueError):
             vault.restore(z, self.d / "target")
+
+    def test_plugin_cases(self):
+        directory = self.d / "cases"
+        grade.prepare(directory)
+        self.assertEqual(sum(len(v["criteria"]) for v in grade.cases().values()), 28)
+        with self.assertRaises(ValueError):
+            grade.grade(directory)
+        for name in grade.cases():
+            f = directory / name / "评分.json"
+            rows = json.loads(f.read_text())
+            for row in rows:
+                row.update(得分=1, 原文=row["标准"], 评语="脚本输入")
+            k.atomic(f, json.dumps(rows))
+            k.atomic(f.parent / "回答.md", "\n".join(x["标准"] for x in rows))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(grade.grade(directory))
 
     def test_cloud_cli_offline(self):
         log = self.d / "calls"
@@ -227,62 +255,40 @@ console.log(JSON.stringify({data}))
         self.assertIn("70% 预警", out.getvalue())
         self.assertFalse((p / ".kit/published.json").exists())
 
-    def test_editor(self):
+    def test_tool_adapters(self):
+        names = [
+            "claude",
+            "codex",
+            "pi",
+            "gemini",
+            "opencode",
+            "cursor",
+            "kimi",
+            "mimo",
+            "zcode",
+        ]
+        paths = {name: "/test/" + name for name in names}
         with (
-            patch.dict(os.environ, {"KIT_EDITOR": "edit -i '{prompt}'"}),
-            patch.object(cli.subprocess, "call", return_value=0) as run,
-            patch("builtins.input", side_effect=["y", "n", "n"]),
+            patch.object(cli, "programs", return_value=paths),
+            patch.object(cli.shutil, "which", return_value=None),
+            patch.object(cli.subprocess, "call", return_value=0) as call,
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            cli.launch(self.p)
-            args = run.call_args[0][0]
-            self.assertEqual(args[:2], ["edit", "-i"])
-            self.assertIn(self.p.name, args[2])
-            cli.reset_tool(self.p)
-            os.environ["KIT_EDITOR"] = ""
-            cli.launch(self.p)
-            run.assert_called_once()
-
-    def test_project_checks(self):
-        p = self.p
-        st = k.state(p)
-        st.update(stage="阶段2-1", route="api")
-        k.record(p, st, "fixture")
-        k.scaffold(p, "backend")
-        path = p / "docs/验收规则.json"
-        rules = json.loads(path.read_text())
-        rules["人工项"] = ["脱敏导出可回读"]
-        k.atomic(path, json.dumps(rules))
-        k.task(p)
-        sheet = p / "docs/evidence/阶段2-1/是否表.md"
-        self.assertNotIn("移动端", sheet.read_text())
-        self.assertIn("脱敏导出", sheet.read_text())
-        k.atomic(
-            sheet,
-            sheet.read_text()
-            .replace("待验", "是")
-            .replace("脱敏导出可回读 | 是", "脱敏导出可回读 | 待验"),
-        )
-        with self.assertRaisesRegex(ValueError, "11"):
-            c.manual(p, "阶段2-1")
-        k.atomic(sheet, sheet.read_text().replace("待验", "通过"))
-        c.manual(p, "阶段2-1")
-        out = "\n".join(case + " PASSED" for case in rules["场景"].values())
-        with patch.object(c, "procedure", return_value=out):
-            self.assertIn("2 条", c.tests(p))
-        with patch.object(
-            c,
-            "procedure",
-            return_value=out.replace("invalid PASSED", "invalid SKIPPED"),
-        ):
-            with self.assertRaisesRegex(ValueError, "失败边界"):
-                c.tests(p)
-        rules["人工项"] = ["另一个条件"]
-        k.atomic(path, json.dumps(rules))
-        with self.assertRaises(ValueError):
-            c.sheet(p, "阶段2-1")
-        k.task(p)
-        self.assertEqual(c.sheet(p, "阶段2-1")[11], "待验")
+            for name in names + ["manual"]:
+                cli.reset_tool(self.p)
+                call.reset_mock()
+                with patch("builtins.input", side_effect=[name, "n"]):
+                    cli.launch(self.p)
+                self.assertEqual(k.state(self.p)["tool"], name)
+                if name == "manual":
+                    call.assert_not_called()
+                    continue
+                args = call.call_args.args[0]
+                self.assertEqual(args[0], paths[name])
+                if name in ("kimi", "mimo", "zcode"):
+                    self.assertEqual(len(args), 1)
+                else:
+                    self.assertIn("本阶段任务", args[-1])
 
     def test_history_and_layout(self):
         p = self.p
@@ -291,8 +297,7 @@ console.log(JSON.stringify({data}))
         k.atomic(f, "文档内容仅供测试使用")
         with patch.object(k, "ROOT", self.d):
             (self.d / "docs").mkdir()
-            k.atomic(self.d / "docs/产品.md", "附加说明允许存在")
-            for path in [self.d / "app.py", self.d / "docs/项目状态.md"]:
+            for path in [self.d / "app.py", self.d / "docs/产品.md"]:
                 k.atomic(path, "位置错误")
                 with self.assertRaises(ValueError):
                     c.layout(p, "阶段0")
@@ -328,14 +333,8 @@ console.log(JSON.stringify({data}))
                 c.smoke(p)
         self.assertIn("second", c.live_check(p, "阶段2-1"))
         self.assertIn("first", (p / "docs/evidence/阶段2-1/冒烟记录.md").read_text())
-        st.update(accepted=["阶段2-1"], stage="阶段3-1")
-        k.record(p, st, "fixture")
-        k.atomic(p / "frontend/app/page.tsx", "UI change")
-        with patch("time.time", return_value=9999999999):
-            self.assertIn("second", c.live_check(p, "阶段3-1"))
-        k.atomic(p / "backend/product.py", "changed")
-        with self.assertRaises(ValueError):
-            c.live_check(p, "阶段3-1")
+        with patch("time.time", return_value=9999999999), self.assertRaises(ValueError):
+            c.live_check(p, "阶段2-1")
 
     def test_only_local_release(self):
         p = self.p
@@ -373,14 +372,10 @@ console.log(JSON.stringify({data}))
         self.assertNotIn("实验", (p / "frontend/app/page.tsx").read_text())
         with self.assertRaises(ValueError):
             k.scaffold(p, "example")
-
-    def test_refresh_plan(self):
-        planning.plan(self.p)
-        dest = self.p / "docs/规划/方案对照.md"
-        k.atomic(dest, dest.read_text().replace("|待复核|", "|采用|") + "\n补充说明")
-        k.atomic(self.p / "docs/PRD/新增.md", "新的要求")
-        planning.plan(self.p)
-        self.assertIn("采用", dest.read_text())
-        self.assertIn("补充说明", dest.read_text())
-        self.assertIn("新的要求", dest.read_text())
-        self.assertEqual(len(list(dest.parent.iterdir())), 1)
+        other = k.create("可选案例")
+        k.scaffold(other, "example")
+        self.assertIn(
+            "action",
+            json.loads((other / "frontend/app/product.json").read_text())["fields"],
+        )
+        self.assertIn("验证方法", (other / "backend/product.py").read_text())

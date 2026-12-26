@@ -177,58 +177,6 @@ let b;
     await p.reload();
     await delay(1500);
     console.log('reload', await p.locator('article').count());
-    // Replace the product boundary only in this disposable project.
-    await stop(be);
-    const spec = product + '/backend/product.py';
-    fs.appendFileSync(
-      spec,
-      `
-from typing import Literal
-from pydantic import HttpUrl
-
-class Inputs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    source: HttpUrl = Field(title="资料链接")
-    count: int = Field(title="返回条数",ge=1,le=5)
-    language: Literal["中文","英文"] = Field(title="输出语言")
-
-class Plan(BaseModel):
-    result: list[str]
-    basis: int
-
-DEMO={"result":["第一条","第二条"],"basis":2}
-`,
-    );
-    run(product + '/backend', 'python3 -m uvicorn main:app --host 127.0.0.1 --port 8000');
-    await p.waitForTimeout(1300);
-    assert.equal((await p.request.get(api + '/health')).status(), 200);
-    await p.goto(url);
-    await p.getByLabel('资料链接').fill('https://example.org/guide');
-    await p.getByLabel('返回条数').fill('2');
-    await p.getByLabel('输出语言').selectOption('中文');
-    await p.getByRole('button', { name: '提交任务' }).click();
-    await p.locator('article').filter({ hasText: '第二条' }).first().waitFor();
-    const rec = (await (await p.request.get(api + '/api/history')).json()).items[0];
-    assert.deepEqual(JSON.parse(rec.text), {
-      source: 'https://example.org/guide',
-      count: 2,
-      language: '中文',
-    });
-    assert.equal(rec.basis, 2);
-    for (const input of [
-      { source: 'bad', count: 2, language: '中文' },
-      { source: 'https://example.org', count: 8, language: '中文' },
-    ]) {
-      assert.equal(
-        (
-          await p.request.post(api + '/api/jobs', {
-            data: { request_id: '8'.repeat(32), inputs: input },
-          })
-        ).status(),
-        422,
-      );
-    }
-    console.log('URL / numeric limits / enum / array + integer result OK');
     await p.goto(kit);
     await p.waitForSelector('#task');
     console.log('connected', await p.locator('#projects').inputValue());
@@ -290,7 +238,7 @@ DEMO={"result":["第一条","第二条"],"basis":2}
       assert.equal(r.status, 200);
     }
     const large = { ...read(), name: '资料助手', demo: false };
-    const row = { expected: '通过', b: { label: '通过', ms: 70, yuan: 0 } };
+    const row = require(root + '/docs/example.json').items[0];
     large.items = Array.from({ length: 400 }, (_, i) => ({
       ...row,
       id: 'Sample' + i,

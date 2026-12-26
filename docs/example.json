@@ -1,8 +1,6 @@
 {
   "version": 1,
   "demo": true,
-  "mode": "paired",
-  "riskEnabled": true,
   "name": "售后工单分流",
   "audience": "一线客服和当班主管",
   "problem": "一张工单常包含多个关键词。分错队列会让用户重复说明，隐私或账户问题还可能被当成普通咨询。",

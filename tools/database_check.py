@@ -78,23 +78,9 @@ def contract(base, env, folder):
                     assert client.get("/api/me").status_code == (401 if i == 2 else 200)
                 assert post(client, "login", code=code).is_success
                 if not i:
-                    assert post(client, "generate", text="关闭").status_code == 404
-                    rid = (
-                        post(
-                            client,
-                            "jobs",
-                            text="导出",
-                            request_id=secrets.token_hex(16),
-                        )
-                        .raise_for_status()
-                        .json()["id"]
+                    item = (
+                        post(client, "generate", text="导出").raise_for_status().json()
                     )
-                    for _ in range(80):
-                        value = client.get("/api/jobs/" + rid).raise_for_status().json()
-                        if value["state"] == "done":
-                            break
-                        time.sleep(0.1)
-                    item = value["result"]
                     data = dict(text="登录", request_id=secrets.token_hex(16))
                     job = post(client, "jobs", **data).raise_for_status().json()["id"]
                     assert post(client, "jobs", **data).json()["id"] == job
@@ -112,15 +98,7 @@ def contract(base, env, folder):
                         == "cancelled"
                     )
                 assert client.get("/api/me").json()["remaining"] == 0
-                assert (
-                    post(
-                        client,
-                        "jobs",
-                        request_id=secrets.token_hex(16),
-                        text="超过限额",
-                    ).status_code
-                    == 429
-                )
+                assert post(client, "generate", text="超过限额").status_code == 429
                 assert len(client.get("/api/history").json()["items"]) == 2
                 assert client.get("/api/history/" + item["id"]).json()["text"] == "导出"
                 assert (

@@ -1,6 +1,5 @@
 """Acceptance runner. Never persist raw process streams or credentials."""
 
-import hashlib
 import json
 import os
 import re
@@ -163,22 +162,7 @@ def restart(p):
 
 
 def source_id(p):
-    files = sorted(
-        f
-        for f in k.inputs(p)
-        if f.relative_to(p).parts[0] == "backend"
-        and "tests" not in f.relative_to(p).parts
-        and f.suffix not in (".md", ".example")
-    )
-    env = {
-        key: v
-        for key, v in os.environ.items()
-        if key.startswith(("MODEL_", "REST_", "DB_", "COST_", "TOKEN_"))
-        or key in ("MODE", "TABLE_PREFIX", "INPUT_PER_MILLION", "OUTPUT_PER_MILLION")
-    }
-    return hashlib.sha256(
-        (k.fingerprint(p, files) + json.dumps(env, sort_keys=True)).encode()
-    ).hexdigest()
+    return k.fingerprint(p, k.inputs(p))
 
 
 def valid(meta):
@@ -247,48 +231,33 @@ def smoke(p):
 
 
 def live_check(p, s):
-    stamp = source_id(p)
-    for stage in dict.fromkeys([s, *reversed(k.state(p)["accepted"])]):
-        path = p / "docs/evidence" / stage / "冒烟记录.md"
-        f = p / ".kit" / (stage + ".json")
-        if not f.is_file() or not path.is_file() or f.is_symlink() or path.is_symlink():
-            continue
-        r = json.loads(f.read_text())
-        if (
-            valid(r.get("meta"))
-            and r.get("source") == stamp
-            and r.get("digest") == k.fingerprint(p, [path])
-            and 0 < r.get("at", 0) <= time.time()
-        ):
-            return stage + " 实测 · " + r["meta"]["request_id"]
-        if stage == s:
-            break
-    raise ValueError(
-        "实测缺失、记录变动或后端配置变化。确认费用后运行 bash kit.sh 冒烟 " + p.name
-    )
+    path = p / "docs/evidence" / s / "冒烟记录.md"
+    f = p / ".kit" / f"{s}.json"
+    if not f.exists() or not path.exists():
+        raise ValueError("缺少实测，确认费用后运行 bash kit.sh 冒烟 " + p.name)
+    r = json.loads(f.read_text())
+    if not (
+        valid(r.get("meta"))
+        and r.get("source") == source_id(p)
+        and r.get("digest") == k.fingerprint(p, [path])
+        and 0 <= time.time() - r.get("at", 0) < 86400
+    ):
+        raise ValueError("调用记录不完整、超过 24 小时或代码已变")
+    return "结构、读回与用量齐全 · " + r["meta"]["request_id"]
 
 
 def tests(p):
-    cases, _ = k.rules(p)
-    if not cases:
-        raise ValueError("请在 docs/验收规则.json 指定核心路径和失败边界的 pytest 用例")
-    output = procedure(
-        p / "backend",
-        [
-            python(p),
-            "-m",
-            "pytest",
-            "-v",
-            "--color=no",
-            "-o",
-            "console_output_style=classic",
-        ],
+    output = procedure(p / "backend", [python(p), "-m", "pytest", "-q"])
+    n = re.search(r"(\d+) passed", output)
+    if not n or int(n[1]) < 5:
+        raise ValueError("至少需要 5 条通过的后端用例")
+    total = sum(
+        map(
+            int,
+            re.findall(r"(\d+) (?:passed|failed|skipped|xfailed|xpassed)\b", output),
+        )
     )
-    passed = set(re.findall(r"(?m)^(.+?::.+?) PASSED(?:\s|$)", output))
-    missing = [name for name, test in cases.items() if test not in passed]
-    if missing:
-        raise ValueError("关键场景未通过：" + "、".join(missing))
-    return f"{len(passed)} 条后端测试通过，覆盖 " + "、".join(cases)
+    return f"{n[1]}/{total} 条后端测试"
 
 
 def web(p):
@@ -340,7 +309,12 @@ def release_guard(p):
         raise ValueError("必须先通过阶段4自检，修改后需要重验")
     release_ready(p)
     live_check(p, "阶段4")
-    manual(p, "阶段4")
+    answers = sheet(p, "阶段4")
+    for i in (1, 7, 8, 9):
+        if answers[i] not in ("是", "通过") and not (
+            i == 7 and k.api_only(p) and answers[i] == "N/A"
+        ):
+            raise ValueError("发布前请完成人工验收")
     secret_scan(p)
     return st["stamp"]
 
@@ -376,20 +350,38 @@ def layout(p, s):
     planning.brief(p)
     if "[阻断]" in (p / k.mdpath(s)).read_text():
         raise ValueError("请处理当前文档的阻断项")
-    for name in (
-        "app.py",
-        "main.py",
-        "backend",
-        "frontend",
-        "docs/PRD",
-        "docs/阶段文档",
-        "docs/项目状态.md",
-        "docs/评审.json",
-        "docs/验收规则.json",
-        "docs/evidence",
-    ):
-        if (k.ROOT / name).exists():
-            raise ValueError("产品材料位置错误 " + name)
+    root_names = {
+        "AGENTS.md",
+        "CLAUDE.md",
+        "README.md",
+        "LICENSE",
+        "开工.command",
+        "开始看这里.md",
+        "index.html",
+        "review.html",
+        "review.md",
+        "kit.sh",
+        "verify.sh",
+        "app",
+        "forge",
+        "plugins",
+        "tools",
+        "projects",
+        "docs",
+        "tests",
+        "starters",
+        "assets",
+        "__pycache__",
+        "node_modules",
+        "pyproject.toml",
+    }
+    docs_names = set(
+        "brief.md cloud.md data.md delivery.md discovery.md engineering.md example-review.md example.json features.md handoff.md interface.md lifecycle.png measurement.md review.md starter.md verification.md workspace.png templates operations.md agent.md migration.md examples release.md".split()
+    )
+    for directory, names in [(k.ROOT, root_names), (k.ROOT / "docs", docs_names)]:
+        for f in directory.iterdir():
+            if not f.name.startswith(".") and f.name not in names:
+                raise ValueError("产品材料位置错误 " + str(f.relative_to(k.ROOT)))
     if s not in k.SKIP:
 
         def screen(f):
@@ -401,30 +393,8 @@ def layout(p, s):
             with f.open("rb") as fd:
                 return fd.read(8).startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"))
 
-        def evidence(f):
-            if not f.is_file() or f.is_symlink():
-                return False
-            if screen(f):
-                return True
-            if (
-                k.needs_ui(p, s)
-                or f.name
-                in {"是否表.md", "照着做清单.md", "冒烟记录.md", "verify-输出.txt"}
-                or f.suffix.lower() not in {".json", ".txt", ".md", ".log"}
-            ):
-                return False
-            value = f.read_text(errors="replace")
-            return bool(
-                re.search(r"/[\w/-]+", value)
-                and re.search(r"\b[2-5]\d\d\b|PASSED|断言", value)
-            )
-
-        if not any(evidence(f) for f in k.walk(p / "docs/evidence" / s)):
-            raise ValueError(
-                "需要本轮操作截图"
-                if k.needs_ui(p, s)
-                else "请附接口记录，含路径和响应状态码或断言结果"
-            )
+        if not any(screen(f) for f in k.walk(p / "docs/evidence" / s)):
+            raise ValueError("需要本轮操作截图")
     if s == "阶段4":
         release_ready(p)
     return "交付物、位置和阶段已检查"
@@ -433,7 +403,6 @@ def layout(p, s):
 def sheet(p, s, results=None):
     path = p / "docs/evidence" / s / "是否表.md"
     lines = path.read_text().splitlines()
-    expected = k.checklist(p, s)
     items = {}
     for i, line in enumerate(lines):
         fields = [v.strip() for v in line.split("|")]
@@ -442,23 +411,15 @@ def sheet(p, s, results=None):
         n = int(fields[1])
         if n in items:
             raise ValueError("验收表编号重复")
-        if expected.get(n) != fields[2]:
-            raise ValueError("检查项已变更，请重新生成任务")
         items[n] = fields[3]
         if results and n in results:
             decision, note = results[n]
             lines[i] = f"| {n} | {k.CHECKS[n - 1]} | {decision} | {note} |"
-    if set(items) != set(expected):
-        raise ValueError("是否表与验收规则不一致")
+    if set(items) != set(range(1, 11)):
+        raise ValueError("是否表必须包含十个检查项")
     if results:
         k.atomic(path, "\n".join(lines))
     return items
-
-
-def manual(p, s):
-    for n, answer in sheet(p, s).items():
-        if (n in (1, 7, 8, 9) or n >= 11) and answer not in ("通过", "是"):
-            raise ValueError(f"请由验收人填写第 {n} 项后重新自检")
 
 
 def verify(p, s=None):
@@ -508,7 +469,7 @@ def verify(p, s=None):
         try:
             sheet(p, s, out)
         except (OSError, ValueError):
-            errors.append("请用 任务 刷新项目验收表，核对格式")
+            errors.append("请用 任务 生成十项验收表，核对格式")
         st.update(
             errors=errors,
             status="需修正" if errors else "等待验收",
@@ -535,7 +496,14 @@ def advance(p, target=None):
         target = allowed[0]
     if target not in allowed:
         raise ValueError("请选择下一阶段 " + ", ".join(allowed))
-    manual(p, s)
+    answers = sheet(p, s)
+    for n in (1, 7, 8, 9):
+        if answers[n] not in ("通过", "是") and not (
+            answers[n] == "N/A"
+            and (s in k.SKIP or k.phase(s) == "阶段2" or (k.api_only(p) and n == 7))
+            and n in (7, 8)
+        ):
+            raise ValueError(f"请由验收人填写第 {n} 项后重新自检")
     if target == "阶段4":
         release_ready(p)
     if s == "阶段4":

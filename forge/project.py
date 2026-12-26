@@ -87,8 +87,8 @@ STEPS = {
     ),
     "阶段4": (
         "上线",
-        "默认本机 Docker，记录环境与回退方式。授权后发布，核对访问隔离、数据与模型。",
-        "docs/operations.md",
+        "记录目标环境、预算和回退方式。授权后上线，核对访问隔离、数据与模型。",
+        "docs/cloud.md",
         "上线方案摘要",
     ),
     "阶段5": (
@@ -332,44 +332,6 @@ def requirements(s):
     return paths
 
 
-def rules(p):
-    path = p / "docs/验收规则.json"
-    data = json.loads(path.read_text()) if path.is_file() else {}
-    if not isinstance(data, dict) or set(data) - {"场景", "人工项"}:
-        raise ValueError("请核对验收规则的场景和人工项")
-    cases = data.get("场景", {})
-    extra = data.get("人工项", [])
-    if (
-        not isinstance(cases, dict)
-        or (cases and not {"核心路径", "失败边界"} <= set(cases))
-        or any(not isinstance(v, str) or "::" not in v for v in cases.values())
-        or len(set(cases.values())) != len(cases)
-        or not isinstance(extra, list)
-        or any(
-            not isinstance(v, str) or not v.strip() or any(c in v for c in "|\r\n")
-            for v in extra
-        )
-        or len(set(extra)) != len(extra)
-    ):
-        raise ValueError("请配置不同的核心路径与失败边界测试，并检查人工项格式")
-    return cases, extra
-
-
-def needs_ui(p, s):
-    return phase(s) in ("阶段3", "阶段4", "阶段5") and not api_only(p)
-
-
-def checklist(p, s):
-    items = dict(enumerate(CHECKS, 1))
-    if not needs_ui(p, s):
-        del items[7]
-    if s in SKIP:
-        del items[8]
-    else:
-        items.update(enumerate(rules(p)[1], 11))
-    return items
-
-
 def task(p):
     init(p)
     st = state(p)
@@ -378,27 +340,13 @@ def task(p):
         return "项目已交付。使用 回到 开启新迭代。"
     title, goal, guide, _ = STEPS[phase(s)]
     evidence = p / "docs/evidence" / s
-    path = evidence / "是否表.md"
-    old = path.read_text() if path.exists() else ""
-    saved = {}
-    for line in old.splitlines():
-        parts = line.split("|")
-        if len(parts) >= 6 and parts[1].strip().isdigit():
-            saved[int(parts[1]), parts[2].strip()] = line
-    rows = checklist(p, s)
-    if set(saved) != set(rows.items()):
-        if old:
-            atomic(p / ".kit/sheets" / s / (str(time.time_ns()) + ".md"), old)
-        atomic(
-            path,
-            "# 验收表 · "
-            + s
-            + "\n\n|序号|检查项|判定|依据|\n|---|---|---|---|\n"
-            + "\n".join(
-                saved.get((i, name), f"| {i} | {name} | 待验 | |")
-                for i, name in rows.items()
-            ),
-        )
+    checklist = (
+        "# 验收表 · "
+        + s
+        + "\n\n|序号|检查项|判定|依据|\n|---|---|---|---|\n"
+        + "\n".join(f"| {i} | {name} | 待验 | |" for i, name in enumerate(CHECKS, 1))
+    )
+    put(evidence / "是否表.md", checklist)
     from shlex import quote
 
     from .planning import prompts
@@ -412,12 +360,7 @@ def task(p):
         *["- " + v for v in requirements(s)],
     ]
     if s not in SKIP:
-        proof = (
-            "界面截图（PNG 或 JPEG）"
-            if needs_ui(p, s)
-            else "接口验证记录（JSON、TXT、MD 或截图）"
-        )
-        notes += [f"- 本轮{proof}、与当前模型配置匹配的实测记录及自检输出。"]
+        notes += ["- 本轮截图（PNG 或 JPEG）、当前代码的真实调用记录与自检输出。"]
     if s == "阶段0":
         inputs = sorted(
             f.name
@@ -457,6 +400,11 @@ def task(p):
 
 
 def scaffold(p, component):
+    sample = component == "example"
+    if sample:
+        if any((p / name).exists() for name in ("backend", "frontend", "scripts")):
+            raise ValueError("示例只能生成到空项目，已有应用保持不变")
+        component = "all"
     if component not in ("backend", "frontend", "all"):
         raise ValueError("请选择 backend、frontend 或 all")
     targets = {
@@ -501,26 +449,20 @@ def scaffold(p, component):
                 raise ValueError("目标越界")
             if not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
-                if target == p / "frontend/app/product.json":
+                if sample and target == p / "backend/product.py":
+                    shutil.copy2(ROOT / "docs/examples/feedback" / target.name, target)
+                elif target == p / "frontend/app/product.json":
                     settings = json.loads(src.read_text())
                     settings["title"] = p.name
+                    if sample:
+                        settings["fields"] = {"action": "行动建议", "measure": "验证方法"}
                     atomic(target, json.dumps(settings, ensure_ascii=False, indent=2))
                 else:
                     shutil.copy2(src, target)
-    if "backend" in targets and (p / "backend/tests/test_api.py").exists():
-        put(
-            p / "docs/验收规则.json",
-            json.dumps(
-                {
-                    "场景": {
-                        "核心路径": "tests/test_api.py::test_job_success",
-                        "失败边界": "tests/test_api.py::test_job_invalid",
-                    },
-                    "人工项": [],
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
+    if sample:
+        shutil.copy2(
+            ROOT / "docs/examples/feedback/checks.py",
+            p / "backend/tests/test_product.py",
         )
     put(
         p / "README.md",
