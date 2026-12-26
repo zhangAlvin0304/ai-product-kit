@@ -8,7 +8,11 @@ async function proxy(req: NextRequest, ctx: Context) {
   const deny = (status: number) =>
     Response.json({ detail: '请求未完成，请核对服务和输入' }, { status });
   if (!allowed(req.method, path)) return deny(404);
-  const origin = process.env.PUBLIC_ORIGIN || req.nextUrl.origin;
+  const host = req.headers.get('host') || '';
+  const loopback = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/.test(host);
+  const origin =
+    process.env.PUBLIC_ORIGIN ||
+    (loopback ? req.nextUrl.protocol + '//' + host : req.nextUrl.origin);
   const backend = process.env.BACKEND_URL || 'http://127.0.0.1:8000';
   if (!/^https?:\/\/[^/?#@]+$/.test(backend)) return deny(503);
   const headers = new Headers({ 'content-type': 'application/json' });

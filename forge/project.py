@@ -116,10 +116,16 @@ def phase(stage):
     )
 
 
-def options(s):
+def options(s, p=None):
     kind = phase(s)
     if kind in ("阶段2", "阶段3"):
         n = int(s.split("-")[1])
+        if kind == "阶段2" and p and api_only(p):
+            return (
+                [kind + "-" + str(n + 1)]
+                + ([] if state(p).get("route") == "api" else ["阶段3-0"])
+                + ["阶段4", "阶段5"]
+            )
         return [kind + "-" + str(n + 1)] + (
             ["阶段3-0"] if kind == "阶段2" else ["阶段4", "阶段5"]
         )
@@ -163,6 +169,13 @@ def products():
     )
 
 
+def api_only(p):
+    mode = state(p).get("route", "auto")
+    return mode == "api" or (
+        mode == "auto" and (p / "backend").is_dir() and not (p / "frontend").is_dir()
+    )
+
+
 def locate(name):
     if not re.fullmatch(r"[\w\u4e00-\u9fff][\w\u4e00-\u9fff.-]{0,59}", name):
         raise ValueError("产品名使用中英文、数字、点、横线或下划线，最多 60 字。")
@@ -180,7 +193,9 @@ def select(name=None):
         raise ValueError(
             "请指定产品。已有：" + ", ".join(names) + "。也可用 bash kit.sh 新建 产品名"
         )
-    p = locate(name)
+    if any(ord(ch) < 32 for ch in name) or HOME.is_symlink():
+        raise ValueError("项目目录名格式无效")
+    p = HOME / name
     if any(
         f.is_symlink()
         for f in [p / "docs", p / ".kit", p / "backend", p / "frontend", p / "scripts"]
@@ -191,7 +206,9 @@ def select(name=None):
 
 def state(p):
     f = p / ".kit/state.json"
-    return (
+    from .migration import legacy, read
+
+    data = (
         json.loads(f.read_text())
         if f.exists()
         else {
@@ -205,8 +222,12 @@ def state(p):
         }
     )
 
+    return read(p, data) if legacy(p) else data
+
 
 def record(p, s, event):
+    if s.get("legacy"):
+        raise ValueError("旧项目请先运行 bash kit.sh 迁移 产品名，原文件保持不变")
     s["revision"] += 1
     s["events"].append([now(), s["stage"], event])
     atomic(p / ".kit/state.json", json.dumps(s, ensure_ascii=False, indent=2))
@@ -218,16 +239,23 @@ def record(p, s, event):
 
 
 def init(p):
+    from .migration import legacy
+
+    if legacy(p):
+        raise ValueError("请先迁移项目，未改动文件")
     for folder, desc in FOLDERS.items():
         put(p / "docs" / folder / "说明.md", f"# {folder}\n\n{desc}")
     put(
         p / "docs/项目状态.md",
         f"# {p.name} · 决策记录\n\n进度以同目录的流程状态和历史为准。请更新最近变更、验收人和未决项。\n\n## 业务决定\n\n|编号|主题|结论|来源与日期|\n|---|---|---|---|\n"
         + "\n".join(f"| D{i} | {v} | 待确认 | |" for i, v in enumerate(DECISIONS, 1))
-        + "\n\n## 新增决定与风险\n\n从 D10 继续。记录问题、备选方案、推荐依据和放弃条件。\n\n## 资源与交付\n\n环境别名、产品前缀、费用、续期日、发布负责人和试点范围。不要写任何凭据。",
+        + "\n\n## 新增决定与风险\n\n从 D10 继续。记录问题、备选方案、推荐依据和放弃条件。\n\n## 资源与交付\n\n不要写入任何凭据。\n\n|环境别名|表前缀|服务名与地址|套餐与月用量|负责人|续期日|密钥轮换日|\n|---|---|---|---|---|---|---|\n|本地|pilot|未上线|按实际记录|待指派|不适用|不适用|\n\n## 访问发放记录\n\n|日期|角色或代号|访问范围|到期日|撤销日期|\n|---|---|---|---|---|\n\n## 阶段证据\n\n详见流程历史，每轮按阶段名索引 docs/evidence。",
     )
     if not (p / ".kit/state.json").exists():
-        record(p, state(p), "初始化")
+        st = state(p)
+        st.pop("legacy", None)
+        st["status"] = "待启动"
+        record(p, st, "初始化")
 
 
 def create(name):
@@ -319,9 +347,14 @@ def task(p):
         + "\n".join(f"| {i} | {name} | 待验 | |" for i, name in enumerate(CHECKS, 1))
     )
     put(evidence / "是否表.md", checklist)
+    from shlex import quote
+
+    from .planning import prompts
+
     notes = [
         "# " + p.name + " · " + s + " " + title,
         goal,
+        *prompts(p, s),
         "请按根目录 AGENTS.md 与 " + guide + " 处理。只实现本轮范围。",
         "## 本轮交付",
         *["- " + v for v in requirements(s)],
@@ -351,15 +384,18 @@ def task(p):
     notes += [
         "## 下一步",
         "运行 bash kit.sh 自检 "
-        + p.name
+        + quote(p.name)
         + "，用户逐项核对并确认后再推进。可选后续阶段："
-        + ", ".join(options(s)),
+        + ", ".join(options(s, p)),
     ]
     content = "\n\n".join(notes)
     atomic(p / "docs/本阶段任务.md", content)
-    if st["status"] != "等待验收":
+    if st["status"] == "等待验收" and st.get("stamp") == revision(p):
+        return "已通过机器检查，请验收或执行 退回。\n" + content
+    if st["status"] != "等待验收" or st.get("stamp") != revision(p):
+        st["starts"] = st.get("starts", 0) + 1
         st["status"] = "进行中"
-        record(p, st, "生成任务")
+        record(p, st, "生成任务 · 第 " + str(st["starts"]) + " 次")
     return content
 
 

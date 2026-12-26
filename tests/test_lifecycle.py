@@ -51,7 +51,7 @@ class Lifecycle(unittest.TestCase):
         for launch in [False, True]:
             if launch:
                 self.p = k.create("线上试点")
-                k.atomic(self.p / "docs/PRD/需求.md", "用户反馈")
+                k.atomic(self.p / "docs/PRD/需求.md", "用户反馈并验证恢复")
             route = (
                 [
                     "阶段0",
@@ -66,6 +66,7 @@ class Lifecycle(unittest.TestCase):
                 + ["阶段5", "完成"]
             )
             with (
+                patch.object(c, "release_ready", return_value="stub"),
                 patch.object(c, "tests", return_value="stub"),
                 patch.object(c, "web", return_value="stub"),
                 patch.object(c, "restart", return_value="stub"),
@@ -76,6 +77,11 @@ class Lifecycle(unittest.TestCase):
                     nxt = route[idx + 1]
                     self.step(cur)
                     self.assertTrue(self.check())
+                    if cur == "阶段4":
+                        k.atomic(
+                            self.p / ".kit/published.json",
+                            json.dumps({"stamp": k.revision(self.p)}),
+                        )
                     self.assertEqual(c.advance(self.p, nxt), nxt)
                 self.assertEqual(k.state(self.p)["accepted"], route[:-1])
                 c.back(self.p, "阶段2-2")

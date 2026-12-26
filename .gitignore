@@ -30,3 +30,6 @@ projects/*/docs/*.md
 projects/*/docs/*.txt
 projects/*/docs/*.json
 /review.md
+projects/*/docs/规划/
+*.db
+*.sqlite

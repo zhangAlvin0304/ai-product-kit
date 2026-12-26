@@ -4,7 +4,7 @@ import os
 
 from fastapi import FastAPI
 
-if os.getenv("MODE") == "production":
+if os.getenv("MODE") in ("production", "local"):
     from main import app
 else:
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)

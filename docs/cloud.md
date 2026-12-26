@@ -1,10 +1,10 @@
 # CloudBase 发布操作
 
-示例按两个容器、一个 PostgreSQL 数据库设计。工具默认只检查发布包和参数。只有 `deploy` 或 `configure` 加上 `--apply` 才会调用云端。`secret` 只操作本地文件和系统剪贴板。命令从工具包根目录运行。
+示例按两个容器、一个 PostgreSQL 数据库设计。工具默认只检查发布包和参数。只有 `deploy`、`configure` 或 `traffic` 加上 `--apply` 才会调用云端。`secret` 只操作本地文件和系统剪贴板。命令从工具包根目录运行。
 
 ## 1　决定是否上线
 
-写 `docs/阶段文档/上线方案摘要.md`。记录产品前缀、目标环境、地域、试点角色、所需服务、预计时间、实例和模型预算、数据保留、负责人及回滚版本。已同步评审时，先跑下列检查，确认没有漏转和其他阻断项。
+写 `docs/阶段文档/上线方案摘要.md`。记录产品前缀、目标环境、地域、试点角色、所需服务、预计时间、实例和模型预算、数据保留、负责人及回滚版本。发布前必须同步同名非演示评审，先跑下列检查，确认没有漏转和其他阻断项。
 
 ```bash
 node tools/evaluate.js projects/反馈实验/docs/评审.json --check
@@ -33,9 +33,9 @@ python3 -m forge.cloud deploy --env-id example-env --service pilot-api --source 
 python3 -m forge.cloud deploy --env-id example-env --service pilot-web --source projects/反馈实验/frontend --port 3000 --dry-run
 ```
 
-替换示例环境和服务名。工具在临时目录筛选源文件，应用常见 .dockerignore 路径、通配和例外规则，排除符号链接、依赖、本地数据、凭据和构建缓存。自定义复杂 Docker 规则时另行复查。`--secret-file` 可重复指定额外的本地 env 文件用来比对明文。核对授权与预算后，将 `--dry-run` 换为 `--apply`。初次和后续使用相同命令，CLI 等待服务发布结果。仅在连接建立前的特定网络错误时自动重试。
+替换示例环境和服务名。工具在临时目录筛选源文件，应用常见 .dockerignore 路径、通配和例外规则，排除符号链接、依赖、本地数据、凭据和构建缓存。自定义复杂 Docker 规则时另行复查。`--secret-file` 可重复指定额外的本地 env 文件用来比对明文。核对授权与预算后，将 `--dry-run` 换为 `--project 反馈实验 --apply`。初次和后续使用相同命令，CLI 等待服务发布结果。仅在连接建立前的特定网络错误时自动重试。
 
-新后端容器未设定生产模式时只提供 /health，ready=false 表示配置尚未完成。后端单独上线时保持受限访问，使用可信服务端客户端验收，禁止把代理密钥嵌入浏览器。前端单独上线时先确认已有后端地址、会话策略和跨服务密钥。
+新后端容器未设定 MODE 时只提供 /health，ready=false 表示配置尚未完成。后端单独上线时保持受限访问，使用可信服务端客户端验收，禁止把代理密钥嵌入浏览器。前端单独上线时先确认已有后端地址、会话策略和跨服务密钥。
 
 ## 4　配置服务
 
@@ -51,9 +51,23 @@ python3 -m forge.cloud configure --env-id example-env --service pilot-web --port
 
 前端 BACKEND_URL 和 PUBLIC_ORIGIN 填 HTTPS 服务源地址，不带尾部斜杠或路径。PROXY_SECRET 与后端一致。仅在网关会覆盖客户端伪造值时，才指定 TRUSTED_IP_HEADER。未指定时，代理来的登录请求共享限速。单进程内限制适合单实例试点，多实例需要原子共享配额和限速器。
 
-上述命令默认只打印变量名。**实际应用会整组替换配置并全量发布**，请先备份并列出所有保留项。提供完整变量集合，核对最近镜像或用 `--image` 固定已知版本，再追加 `--apply`。程序通过标准输入向本机 Node CLI 传入配置，轮询发布任务。先在独立环境验证账号权限、网关与 CLI 兼容性。试点范围用邀请码控制，平台流量灰度请单独设置。
+上述命令默认只打印变量名。**实际应用会整组替换配置并全量发布**，请先备份并列出所有保留项。提供完整变量集合，核对最近镜像或用 `--image` 固定已知版本，再追加 `--project 反馈实验 --apply`。程序通过标准输入向本机 Node CLI 传入配置，轮询发布任务。先在独立环境验证账号权限、网关与 CLI 兼容性。试点范围用邀请码控制，平台流量见下方命令。
 
-## 5　上线验收与排错
+## 5　访问与流量
+
+实际变更会先核对阶段 4、评审、人工验收、自检版本、实测时效和账号能否看到环境。发布目录必须是该产品的 backend 或 frontend。默认不强制设置访问策略。在 deploy 使用 `--access VPC` 指定内网，需要多项时重复参数，可选 OA、MINIAPP、VPC、PUBLIC。公开前必须验证身份与网关。部署前输出筛选后的文件字节数和大文件，`--warn-bytes` 可改总量预警线。实际命令完成后请求本期资源点汇总，达到 70% 提醒。无法读取时请人工核对。
+
+先用 deploy 的 `--canary` 部署灰度版本，需另行确认构建完成。流量计划默认只打印命令。以下三条分别对应分配 10%、提升灰度版、取消灰度。请按实际情况选择，提升和回滚为不同处理分支。
+
+```bash
+python3 -m forge.cloud traffic --project 反馈实验 --env-id example-env --service pilot-api --change 10
+python3 -m forge.cloud traffic --project 反馈实验 --env-id example-env --service pilot-api --change promote
+python3 -m forge.cloud traffic --project 反馈实验 --env-id example-env --service pilot-api --change rollback
+```
+
+已授权实际操作时才加 `--apply`。每个服务按实际身份、网络、版本、返回码和账单核验。脚本的发布记录仅代表命令返回成功，环境策略和业务健康由验收人复核。
+
+## 6　上线验收与排错
 
 1. 查看服务部署记录、实际实例规格及日志。/health 成功后继续检查登录和 /api/me 的存储状态。冷启动超时先检查容器端口、启动命令和内存。
 2. 用两个独立身份各生成一条记录。退出后记录不可读，另一身份访问旧编号应返回 404。刷新、重启实例、核对结果与额度。未登录和伪造代理请求必须被拒绝。

@@ -56,7 +56,9 @@ const linked =
     : null;
 const key = 'apk.workspace.1' + (linked ? ':' + linked : '');
 let linkToken = null;
-let originalReview = null;
+let originalReview = null,
+  reviewVersion = null,
+  conflict = false;
 let p = K.sample(),
   page = 'board',
   filter = 'all',
@@ -79,6 +81,7 @@ function toast(s) {
 function persist() {
   try {
     localStorage.setItem(key, JSON.stringify(p));
+    localStorage.setItem(key + '.saved', String(Date.now()));
     saved = '本地已保存';
   } catch {
     saved = '请导出备份';
@@ -528,16 +531,30 @@ async function route(id) {
       toast('请先保存非演示项目，名称须为 ' + linked);
       return;
     }
+    if (!p.goal.trim() || !p.problem.trim()) {
+      toast('请先在需求定义中填写问题和目标');
+      return;
+    }
+    if (conflict) {
+      toast('文件与草稿冲突。请导出草稿，重新打开并载入项目后再合并。');
+      return;
+    }
+    const payload = JSON.stringify({ op: 'review', name: linked, data: p, base: reviewVersion });
+    if (new Blob([payload]).size > 24 * 1024 * 1024) {
+      toast('同步超过 24 MB，请拆分样本');
+      return;
+    }
     if (!confirm('将评审记录和需求写入 ' + linked + '，并替换该项目上次同步的文件？')) return;
     try {
       const response = await fetch('/action', {
         method: 'POST',
         headers: { 'X-Kit': linkToken, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ op: 'review', name: linked, data: p, base: originalReview }),
+        body: payload,
       });
       const result = await response.json();
       if (!response.ok) throw Error(result.error);
       originalReview = result.product.review;
+      reviewVersion = result.product.version;
       toast('已同步 · ' + result.msg);
     } catch (e) {
       toast(e.message);
@@ -660,6 +677,7 @@ if (linked) {
       if (!current) throw Error();
       linkToken = data.token;
       originalReview = current.review;
+      reviewVersion = current.version;
       if (!p.items.length) {
         page = 'brief';
         render();
@@ -668,12 +686,31 @@ if (linked) {
         !localStorage.getItem(key) ||
         (originalReview &&
           JSON.stringify(p) !== JSON.stringify(originalReview) &&
-          confirm('项目文件与浏览器草稿不同。是否读取项目文件并替换草稿？'))
+          confirm(
+            '项目文件（' +
+              new Date(current.modified).toLocaleString() +
+              '）与浏览器草稿（' +
+              (localStorage.getItem(key + '.saved')
+                ? new Date(Number(localStorage.getItem(key + '.saved'))).toLocaleString()
+                : '时间未知') +
+              '）不同。差异字段：' +
+              Object.keys(p)
+                .filter((k) => JSON.stringify(p[k]) !== JSON.stringify(originalReview[k]))
+                .join('、') +
+              '。项目目标：' +
+              originalReview.goal.slice(0, 100) +
+              '。草稿目标：' +
+              p.goal.slice(0, 100) +
+              '。确定载入项目，取消则保留草稿并暂停同步。',
+          ))
       ) {
         p = K.validate(originalReview || { ...K.blank(), name: linked });
         page = p.items.length ? 'board' : 'brief';
         persist();
         render();
+      } else if (originalReview && JSON.stringify(p) !== JSON.stringify(originalReview)) {
+        conflict = true;
+        toast('已保留草稿，请导出后手动合并项目版本');
       }
     } catch {
       toast('未连接到产品，请确认本地工作台正在运行');

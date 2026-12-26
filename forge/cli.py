@@ -1,13 +1,16 @@
 """Interactive and noninteractive entry points."""
 
+import fcntl
 import json
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
 from . import checks as c
+from . import migration, planning
 from . import project as k
 
 HELP = """bash kit.sh 列表 | 新建 名称 | 工作台 [端口]
@@ -18,12 +21,31 @@ bash kit.sh 通过 [产品名] [下一阶段]
 bash kit.sh 回到 [产品名] 阶段名
 bash kit.sh 评审 [产品名] 工作台导出的.json
 bash verify.sh [产品名] [阶段名]
+bash kit.sh 迁移 产品名 [阶段名] | 退回 产品名 原因
+bash kit.sh 方案 [产品名] | 路径 产品名 api或web | 评分 产品名 文件.json
+bash kit.sh 归档 [产品名] | 提醒 产品名 YYYY-MM-DD
 单产品可省略产品名。冒烟会使用配置的模型并可能产生费用。"""
 
 
-def assessment(p, raw):
-    if len(raw) > 2_000_000:
-        raise ValueError("评审内容超过 2 MB")
+def version(p):
+    doc = p / "docs/评审.json"
+    return k.fingerprint(p, [doc]) if doc.exists() else None
+
+
+def assessment(p, raw, base=...):
+    if migration.legacy(p):
+        raise ValueError("迁移后才能写入评审")
+    (p / ".kit").mkdir(exist_ok=True)
+    with (p / ".kit/review.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        if base is not ... and base != version(p):
+            raise ValueError("项目已有新版本。请导出浏览器草稿并重新打开比较。")
+        return write_assessment(p, raw)
+
+
+def write_assessment(p, raw):
+    if len(raw.encode()) > 24 * 1024 * 1024:
+        raise ValueError("评审内容超过 24 MB")
     doc = p / "docs/评审.json"
     draft = p / ".kit/评审输入.json"
     k.atomic(draft, raw)
@@ -37,8 +59,16 @@ def assessment(p, raw):
             raise ValueError("请新建项目录入业务数据，示例不能写作项目验收。")
         if project["name"] != p.name:
             raise ValueError("工作台名称需与产品目录名一致")
+        if not project["problem"].strip() or not project["goal"].strip():
+            raise ValueError("问题和目标均为必填，未更改项目文件")
         report = run("--markdown")
         summary = json.loads(run("--json"))
+        targets = [doc, p / "docs/评审报告.md", p / "docs/PRD/工作台需求.md"]
+        before = {f: f.read_text() if f.exists() else None for f in targets}
+        archive = p / ".kit/assessments" / str(time.time_ns())
+        for target, old in before.items():
+            if old is not None:
+                k.atomic(archive / target.name, old)
         k.atomic(doc, json.dumps(project, ensure_ascii=False, indent=2))
         k.atomic(p / "docs/评审报告.md", report)
         if project["problem"] and project["goal"]:
@@ -58,30 +88,32 @@ def assessment(p, raw):
                 ),
             )
         return summary["state"]
+    except OSError:
+        if "before" in locals():
+            for target, old in before.items():
+                if old is None:
+                    target.unlink(missing_ok=True)
+                elif not target.exists() or target.read_text() != old:
+                    k.atomic(target, old)
+        raise
     finally:
         draft.unlink(missing_ok=True)
 
 
-def interview(p):
-    path = p / "docs/PRD/需求访谈.md"
-    if path.exists():
-        raise ValueError("已有访谈记录，请直接编辑")
-    parts = []
-    for i, (name, q) in enumerate(k.QUESTIONS, 1):
-        print(f"{i} / {len(k.QUESTIONS)}  {name} · {q}")
-        parts.append("## " + name + "\n\n" + (input("> ").strip() or "待确认"))
-    k.atomic(path, "\n\n".join(parts))
-    return path
-
-
 def status(p):
-    st = k.state(p)
+    st = migration.overview(p)
     print(p.name, st["stage"], st["status"], st["tool"] or "尚未选择工具")
     for row in st["events"][-8:]:
         print(*row)
     for issue in st.get("errors", []):
         print("·", issue)
-    print("后续", *k.options(st["stage"]))
+    if st.get("legacy"):
+        print('请先运行 bash kit.sh 迁移 "产品名"')
+        return
+    if st["stage"] != "完成":
+        print("开工次数", st.get("starts", 0), *planning.prompts(p, st["stage"])[:4])
+        print("交付材料", *k.requirements(st["stage"]))
+    print("后续", *k.options(st["stage"], p))
 
 
 def programs():
@@ -132,25 +164,36 @@ def launch(p):
         )
         if subprocess.call([tools[tool], *args], cwd=k.ROOT):
             print("编码工具已退出，请检查实际完成情况。")
-    if input("代码与人工项均已准备好，运行自检？[y/N] ").lower() == "y":
+    if input("运行自检？[Y/n] ").lower() not in ("n", "否"):
         c.verify(p)
 
 
 def interactive():
-    names = k.products()
-    for i, n in enumerate(names, 1):
-        print(i, n, k.state(k.select(n))["stage"])
+    names = []
+    for n in k.products():
+        try:
+            stage = k.state(k.select(n))["stage"]
+        except (ValueError, KeyError, OSError):
+            print(n, "状态异常，请先核对文件")
+            continue
+        names.append(n)
+        print(len(names), n, stage)
     answer = input("输入序号继续，或输入新产品名创建 > ").strip()
     p = (
         k.select(names[int(answer) - 1])
         if answer.isdigit() and 1 <= int(answer) <= len(names)
         else k.create(answer)
     )
+    if migration.legacy(p):
+        print("已识别旧记录。迁移前自动备份，直接回车将保持原样。")
+        if input("输入迁移确认 > ") != "迁移":
+            return
+        migration.migrate(p, input("真实阶段，留空沿用记录 > ").strip() or None)
     k.init(p)
     while True:
         status(p)
         op = input(
-            "1 开工  2 自检  3 确认通过  4 回到  5 换工具  6 访谈  7 导入  0 退出 > "
+            "1 开工  2 自检  3 确认通过  4 回到  5 换工具  6 访谈  7 导入  8 退回  9 方案  0 退出 > "
         )
         if op in ["0", ""]:
             break
@@ -160,7 +203,7 @@ def interactive():
             elif op == "2":
                 c.verify(p)
             elif op == "3":
-                choices = k.options(k.state(p)["stage"])
+                choices = k.options(k.state(p)["stage"], p)
                 target = (
                     choices[0]
                     if len(choices) == 1
@@ -173,7 +216,11 @@ def interactive():
             elif op == "5":
                 reset_tool(p)
             elif op == "6":
-                interview(p)
+                print(planning.interview(p))
+            elif op == "8":
+                c.reject(p, input("未通过原因 > "))
+            elif op == "9":
+                print(planning.plan(p))
             elif op == "7":
                 k.import_prd(p, Path(input("文件 > ").strip()).expanduser())
         except (OSError, ValueError) as e:
@@ -197,7 +244,10 @@ def main(args):
         return 0
     if op == "列表":
         for name in k.products():
-            status(k.select(name))
+            try:
+                status(k.select(name))
+            except (ValueError, OSError, KeyError):
+                print(name, "请核对状态文件")
         return 0
     if op == "工作台":
         from .desk import serve
@@ -206,6 +256,25 @@ def main(args):
         return 0
     if op == "新建" and len(args) == 1:
         print(k.create(args[0]))
+        return 0
+    if op in ("迁移", "退回", "方案", "路径", "评分", "归档", "提醒"):
+        p = k.select(args.pop(0) if args and args[0] in k.products() else None)
+        if len(args) > 1 or (op in ("退回", "路径", "评分", "提醒") and not args):
+            raise ValueError(HELP)
+        val = args[0] if args else None
+        if op == "迁移":
+            print(migration.migrate(p, val))
+            return 0
+        k.init(p)
+        actions = {
+            "方案": lambda: planning.plan(p),
+            "路径": lambda: planning.route(p, val),
+            "评分": lambda: planning.score(p, Path(val)),
+            "退回": lambda: c.reject(p, val),
+            "归档": lambda: planning.backup(p),
+            "提醒": lambda: planning.reminder(p, val),
+        }
+        print(actions[op]())
         return 0
     if op not in [
         "状态",
@@ -229,7 +298,8 @@ def main(args):
         or (not args and op in ("回到", "导入", "评审"))
     ):
         raise ValueError(HELP)
-    k.init(p)
+    if op != "状态":
+        k.init(p)
     val = args[0] if args else None
     if op == "状态":
         status(p)
@@ -244,7 +314,7 @@ def main(args):
         "任务": lambda: k.task(p),
         "通过": lambda: c.advance(p, val),
         "回到": lambda: c.back(p, val),
-        "访谈": lambda: interview(p),
+        "访谈": lambda: planning.interview(p),
         "导入": lambda: k.import_prd(p, Path(val).expanduser()),
         "评审": lambda: assessment(p, Path(val).expanduser().read_text()),
         "冒烟": lambda: c.smoke(p),

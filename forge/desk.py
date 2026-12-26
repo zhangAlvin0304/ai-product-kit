@@ -6,11 +6,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit
 
 from . import project as k
-from .cli import assessment
+from .cli import assessment, version
+from .migration import overview
 
 
 def snapshot(p):
-    st = k.state(p)
+    st = overview(p)
     doc = p / "docs/评审.json"
     return {
         "name": p.name,
@@ -19,10 +20,22 @@ def snapshot(p):
         "accepted": st["accepted"],
         "events": st["events"][-6:],
         "errors": st.get("errors", []),
+        "version": version(p),
+        "modified": int(doc.stat().st_mtime * 1000) if doc.exists() else None,
         "review": json.loads(doc.read_text()) if doc.is_file() else None,
         "task": (p / "docs/本阶段任务.md").exists(),
         "brief": [f.name for f in k.walk(p / "docs/PRD") if f.name != "说明.md"],
     }
+
+
+def all_products():
+    result = []
+    for name in k.products():
+        try:
+            result.append(snapshot(k.select(name)))
+        except (OSError, ValueError, KeyError):
+            continue
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -60,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(
                 {
                     "token": str(self.server.token),
-                    "products": [snapshot(k.select(name)) for name in k.products()],
+                    "products": all_products(),
                 }
             )
         types = {
@@ -95,7 +108,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({}, 403)
         try:
             size = int(self.headers["Content-Length"])
-            if not 0 < size <= 2000000:
+            if not 0 < size <= 24 * 1024 * 1024 + 1024:
                 return self.reply({}, 413)
             args = json.loads(self.rfile.read(size))
             name = args["name"]
@@ -104,11 +117,13 @@ class Handler(BaseHTTPRequestHandler):
             if op == "task":
                 msg = k.task(p)
             elif op == "review":
-                if args.get("base") != snapshot(p)["review"]:
+                if args.get("base") != version(p):
                     return self.reply(
                         {"error": "项目评审已变化，请导出本地备份并重新打开"}, 409
                     )
-                msg = assessment(p, json.dumps(args["data"], ensure_ascii=False))
+                msg = assessment(
+                    p, json.dumps(args["data"], ensure_ascii=False), args.get("base")
+                )
             elif op == "create":
                 msg = "已创建"
             else:

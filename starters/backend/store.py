@@ -21,7 +21,10 @@ class Store:
         if not re.fullmatch("[a-z][a-z0-9_]{1,30}", self.prefix):
             raise ValueError("TABLE_PREFIX 无效")
         if self.url:
-            if not self.token or not self.url.startswith("https://"):
+            local = os.getenv("MODE", "local") == "local" and re.fullmatch(
+                r"http://(?:127\.0\.0\.1|localhost|rest):[0-9]{1,5}", self.url
+            )
+            if not self.token or not (local or self.url.startswith("https://")):
                 raise ValueError("请配置 REST_TOKEN 和 HTTPS 地址")
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -144,3 +147,17 @@ class Store:
                 "SELECT * FROM records WHERE id=? AND kind='task'", (rid,)
             ).fetchone()
             return {**row, "payload": json.loads(row["payload"])} if row else None
+
+    def update_job(self, owner, rid, payload):
+        if self.url:
+            self.remote(
+                "PATCH",
+                params={"id": "eq." + rid, "kind": "eq.job", "owner": "eq." + owner},
+                json={"payload": payload},
+            )
+        else:
+            with self.db() as db:
+                db.execute(
+                    "UPDATE records SET payload=? WHERE id=? AND kind='job' AND owner=?",
+                    (json.dumps(payload), rid, owner),
+                )

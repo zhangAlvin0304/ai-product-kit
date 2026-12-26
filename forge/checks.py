@@ -4,14 +4,18 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from contextvars import ContextVar
 from pathlib import Path
 
+from . import planning
 from . import project as k
 
+TRACE = ContextVar("trace", default=None)
 SKIP_DIRS = {
     ".git",
     ".kit",
@@ -26,7 +30,7 @@ SKIP_DIRS = {
     "data",
 }
 VALUE = re.compile(
-    r'(?:sk-|AKLT|AKIA|AKID)[A-Za-z0-9_-]{16,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?im:^\s*[\w-]*(?:SECRET|PASSWORD|TOKEN|API_KEY|PRIVATE_KEY)[ \t]*[:=][ \t]*["\x27]?[A-Za-z0-9+_./-]{16,}(?![A-Za-z0-9+_./(-]))'
+    r'(?:(?<![A-Za-z0-9])sk-|AKLT|AKIA|AKID)[A-Za-z0-9_-]{16,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?im:^\s*[\w-]*(?:SECRET|PASSWORD|TOKEN|API_KEY|PRIVATE_KEY)[ \t]*[:=][ \t]*["\x27]?[A-Za-z0-9+_./-]{16,}(?![A-Za-z0-9+_./(-]))'
 )
 
 
@@ -41,6 +45,21 @@ def procedure(folder, args, timeout=120, env=None):
             timeout=timeout,
             env=env,
         )
+        log = TRACE.get()
+        if log is not None:
+            detail = r.stdout.decode("utf-8", "replace")
+            # Only record structural results. Upstream errors may contain secrets.
+            failures = re.findall(r"(?m)^FAILED ([\w./:-]+)", detail)
+            if failures:
+                log.append("失败用例 " + " / ".join(failures[:40]))
+            counts = re.findall(
+                r"\b\d+ (?:failed|passed|skipped|errors?|xfailed|deselected|warnings?)\b",
+                detail,
+            )
+            log.append(
+                f"{folder.name} · {Path(args[0]).name} {args[1] if len(args) > 1 else ''} · exit {r.returncode} "
+                + ", ".join(counts)
+            )
         if r.returncode:
             raise ValueError("执行失败，请单独运行 " + Path(args[0]).name + " 检查")
         return r.stdout.decode("utf-8", "replace").strip()
@@ -89,8 +108,12 @@ def secret_scan(p):
     for name in ("MODEL_API_KEY", "SESSION_SECRET", "PROXY_SECRET", "REST_TOKEN"):
         if len(os.getenv(name, "")) >= 8:
             known.add(os.environ[name])
-    for d in (".next/static", "out", "dist", "build"):
-        public.update(k.walk(p / "frontend" / d))
+    for d in (".next", "out", "dist", "build"):
+        public.update(
+            k.walk(p / "frontend" / d, {"node_modules", ".git", "cache", "dev"})
+        )
+    public.update(k.walk(p / "backend/dist"))
+    public.update(k.walk(p / "backend/build"))
     for f in public:
         if not f.is_file() or f.is_symlink():
             continue
@@ -135,7 +158,7 @@ def restart(p):
                 raise ValueError("进程或数据未通过重启验证")
         finally:
             call("stop")
-    return "两个进程读写同一条记录"
+    return f"进程 {a} → {b} · 随机记录读回一致"
 
 
 def source_id(p):
@@ -179,13 +202,16 @@ def smoke(p):
         "persisted",
         "demo",
     ]
+    hint = bool(meta.get("review_hint"))
     meta = {key: meta.get(key) for key in fields}
+    meta["needs_metric_review"] = hint
     if not isinstance(meta["estimated_cost"], (int, float)):
         meta["estimated_cost"] = None
     path = p / "docs/evidence" / s / "冒烟记录.md"
     k.atomic(
         path,
-        "# 调用核验 · "
+        (path.read_text() + "\n\n" if path.exists() else "")
+        + "# 调用核验 · "
         + k.now()
         + "\n\n"
         + "\n".join(f"- {key} = {value}" for key, value in meta.items()),
@@ -201,7 +227,7 @@ def smoke(p):
             }
         ),
     )
-    return "已验证结构并读回记录"
+    return "已验证结构并读回记录" + ("。指标可能不具体，须人工复核" if hint else "")
 
 
 def live_check(p, s):
@@ -217,7 +243,7 @@ def live_check(p, s):
         and 0 <= time.time() - r.get("at", 0) < 86400
     ):
         raise ValueError("调用记录不完整、超过 24 小时或代码已变")
-    return "结构、读回与用量齐全"
+    return "结构、读回与用量齐全 · " + r["meta"]["request_id"]
 
 
 def tests(p):
@@ -225,7 +251,13 @@ def tests(p):
     n = re.search(r"(\d+) passed", output)
     if not n or int(n[1]) < 5:
         raise ValueError("至少需要 5 条通过的后端用例")
-    return n[1] + " 条后端测试"
+    total = sum(
+        map(
+            int,
+            re.findall(r"(\d+) (?:passed|failed|skipped|xfailed|xpassed)\b", output),
+        )
+    )
+    return f"{n[1]}/{total} 条后端测试"
 
 
 def web(p):
@@ -240,10 +272,51 @@ def web(p):
             else ["npm", "run", name]
         )
         try:
+            if TRACE.get() is not None:
+                TRACE.get().append("前端 " + " ".join(cmd))
             procedure(front, cmd, 420, {**os.environ, "NEXT_TELEMETRY_DISABLED": "1"})
         except ValueError:
             raise ValueError("前端 " + name + " 失败") from None
     return "前端验证和构建成功"
+
+
+def release_ready(p):
+    report = p / "docs/评审.json"
+    if not report.exists():
+        raise ValueError("请先同步项目评审，缺少 docs/评审.json")
+    data = json.loads(report.read_text())
+    if data.get("name") != p.name:
+        raise ValueError("评审与产品名不一致")
+    try:
+        procedure(k.ROOT, ["node", "tools/evaluate.js", str(report), "--check"])
+    except ValueError as err:
+        raise ValueError("评审有阻断、演示数据或人工项未确认，发布已停止") from err
+    scores = p / "docs/生成质量.json"
+    if scores.is_file():
+        scored = json.loads(scores.read_text())
+        if not scored.get("通过") or not planning.grade(scored.get("样本"))["通过"]:
+            raise ValueError("生成质量评分未通过")
+    return "评审条件满足"
+
+
+def release_guard(p):
+    st = k.state(p)
+    if (
+        st["stage"] != "阶段4"
+        or st["status"] != "等待验收"
+        or st.get("stamp") != k.revision(p)
+    ):
+        raise ValueError("必须先通过阶段4自检，修改后需要重验")
+    release_ready(p)
+    live_check(p, "阶段4")
+    answers = sheet(p, "阶段4")
+    for i in (1, 7, 8, 9):
+        if answers[i] not in ("是", "通过") and not (
+            i == 7 and k.api_only(p) and answers[i] == "N/A"
+        ):
+            raise ValueError("发布前请完成人工验收")
+    secret_scan(p)
+    return st["stamp"]
 
 
 def layout(p, s):
@@ -252,36 +325,63 @@ def layout(p, s):
     for prev in accepted:
         if prev == s:
             break
-        if prev not in (["阶段0"] if last is None else k.options(last)):
+        if prev not in (["阶段0"] if last is None else k.options(last, p)):
             raise ValueError("历史阶段顺序有误")
         for path in k.requirements(prev):
-            if not (p / path).is_file():
+            if (
+                prev in k.state(p).get("imported", [])
+                and not path.endswith("是否表.md")
+                and path != k.mdpath(prev)
+            ):
+                continue
+            if (
+                not (p / path).is_file()
+                or (p / path).is_symlink()
+                or not (p / path).read_text().strip()
+            ):
                 raise ValueError("缺少前序文件 " + path)
         last = prev
-    if s not in (["阶段0"] if last is None else k.options(last)):
+    if s not in (["阶段0"] if last is None else k.options(last, p)):
         raise ValueError("前序阶段尚未验收")
     for target in k.requirements(s):
         f = p / target
         if not f.is_file() or f.is_symlink() or len(f.read_text().strip()) < 8:
             raise ValueError("请补全 " + target)
-    if not any(
-        f.name != "说明.md" and f.stat().st_size for f in k.walk(p / "docs/PRD")
-    ):
-        raise ValueError("请先导入需求或完成访谈")
-    if any(
-        (k.ROOT / v).exists()
-        for v in (
-            "backend",
-            "frontend",
-            "scripts",
-            "docs/PRD",
-            "docs/阶段文档",
-            "docs/evidence",
-            "docs/项目状态.md",
-            "docs/设计参考",
-        )
-    ):
-        raise ValueError("请把产品材料移至项目内")
+    planning.brief(p)
+    if "[阻断]" in (p / k.mdpath(s)).read_text():
+        raise ValueError("请处理当前文档的阻断项")
+    root_names = {
+        "AGENTS.md",
+        "CLAUDE.md",
+        "README.md",
+        "LICENSE",
+        "开工.command",
+        "开始看这里.md",
+        "index.html",
+        "review.html",
+        "review.md",
+        "kit.sh",
+        "verify.sh",
+        "app",
+        "forge",
+        "plugins",
+        "tools",
+        "projects",
+        "docs",
+        "tests",
+        "starters",
+        "assets",
+        "__pycache__",
+        "node_modules",
+        "pyproject.toml",
+    }
+    docs_names = set(
+        "brief.md cloud.md data.md delivery.md discovery.md engineering.md example-review.md example.json features.md handoff.md interface.md lifecycle.png measurement.md review.md starter.md verification.md workspace.png templates operations.md agent.md migration.md examples release.md".split()
+    )
+    for directory, names in [(k.ROOT, root_names), (k.ROOT / "docs", docs_names)]:
+        for f in directory.iterdir():
+            if not f.name.startswith(".") and f.name not in names:
+                raise ValueError("产品材料位置错误 " + str(f.relative_to(k.ROOT)))
     if s not in k.SKIP:
 
         def screen(f):
@@ -295,10 +395,8 @@ def layout(p, s):
 
         if not any(screen(f) for f in k.walk(p / "docs/evidence" / s)):
             raise ValueError("需要本轮操作截图")
-    if s == "阶段4" and (p / "docs/评审.json").exists():
-        procedure(
-            k.ROOT, ["node", "tools/evaluate.js", str(p / "docs/评审.json"), "--check"]
-        )
+    if s == "阶段4":
+        release_ready(p)
     return "交付物、位置和阶段已检查"
 
 
@@ -326,6 +424,8 @@ def sheet(p, s, results=None):
 
 def verify(p, s=None):
     st = k.state(p)
+    if st.get("legacy"):
+        raise ValueError("请先迁移，旧文件保持不变")
     s = s or st["stage"]
     kind = k.phase(s)
     if s == "完成":
@@ -336,13 +436,19 @@ def verify(p, s=None):
         3: (code, lambda: live_check(p, s)),
         6: (code, lambda: restart(p)),
         4: (
-            kind in ("阶段3", "阶段4", "阶段5")
-            or (kind == "阶段2" and (p / "frontend/package.json").exists()),
+            code
+            and not k.api_only(p)
+            and (
+                kind in ("阶段3", "阶段4", "阶段5")
+                or (p / "frontend/package.json").exists()
+            ),
             lambda: web(p),
         ),
         5: (True, lambda: secret_scan(p)),
         10: (True, lambda: layout(p, s)),
     }
+    trace = []
+    token = TRACE.set(trace)
     errors = []
     out = {}
     for n, (applies, run) in plan.items():
@@ -355,6 +461,7 @@ def verify(p, s=None):
             note = str(exc) if type(exc) == ValueError else "检查环境和所需文件"
             out[n] = ("不通过", note)
             errors.append(k.CHECKS[n - 1] + " · " + note)
+    TRACE.reset(token)
     lines = [k.now() + " " + s] + [
         f"{k.CHECKS[i - 1]}  {v[0]}  {v[1]}" for i, v in sorted(out.items())
     ]
@@ -370,7 +477,9 @@ def verify(p, s=None):
             stamp="" if errors else k.revision(p),
         )
         k.record(p, st, "自检 · " + st["status"])
-    k.atomic(p / "docs/evidence" / s / "verify-输出.txt", "\n".join(lines + errors))
+    log = "\n".join(lines + errors + ["脱敏执行记录", *trace])
+    k.atomic(p / "docs/evidence" / s / "verify-输出.txt", log)
+    k.atomic(p / ".kit/checks" / s / (str(time.time_ns()) + ".txt"), log)
     print("\n".join(lines + errors))
     return not errors
 
@@ -378,7 +487,7 @@ def verify(p, s=None):
 def advance(p, target=None):
     st = k.state(p)
     s = st["stage"]
-    allowed = k.options(s)
+    allowed = k.options(s, p)
     if st["status"] != "等待验收" or st.get("stamp") != k.revision(p):
         raise ValueError("请先通过自检，修改文件后需重新自检")
     if s not in k.SKIP:
@@ -391,10 +500,24 @@ def advance(p, target=None):
     for n in (1, 7, 8, 9):
         if answers[n] not in ("通过", "是") and not (
             answers[n] == "N/A"
-            and (s in k.SKIP or k.phase(s) == "阶段2")
+            and (s in k.SKIP or k.phase(s) == "阶段2" or (k.api_only(p) and n == 7))
             and n in (7, 8)
         ):
             raise ValueError(f"请由验收人填写第 {n} 项后重新自检")
+    if target == "阶段4":
+        release_ready(p)
+    if s == "阶段4":
+        path = p / ".kit/published.json"
+        if (
+            not path.exists()
+            or json.loads(path.read_text()).get("stamp") != st["stamp"]
+        ):
+            raise ValueError("本轮缺少与自检版本一致的发布记录")
+    st["starts"] = 0
+    if target == "阶段3-0":
+        st["route"] = "web"
+    if k.phase(s) == "阶段2" and target in ("阶段4", "阶段5"):
+        st["route"] = "api"
     st["accepted"].append(s)
     st.update(
         stage=target,
@@ -403,7 +526,8 @@ def advance(p, target=None):
         errors=[],
         stamp="",
     )
-    k.record(p, st, "人工验收 " + s)
+    k.record(p, st, "人工验收 " + s + " · docs/evidence/" + s + "/")
+    k.atomic(p / "docs/本阶段任务.md", "当前阶段 " + target + "。请生成本轮任务。")
     return target
 
 
@@ -411,7 +535,37 @@ def back(p, s):
     st = k.state(p)
     if s not in st["accepted"] + [st["stage"]] or s == "完成":
         raise ValueError("只能回到已到达的开发阶段")
+    reopen = (st["accepted"] + [st["stage"]])[
+        (st["accepted"] + [st["stage"]]).index(s) :
+    ]
+    archive = p / ".kit/rounds" / str(time.time_ns())
+    for stage in reopen:
+        if stage == "完成":
+            continue
+        evidence = p / "docs/evidence" / stage
+        if evidence.is_dir():
+            archive.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(evidence), str(archive / stage))
+        if (p / ".kit" / (stage + ".json")).exists():
+            archive.mkdir(parents=True, exist_ok=True)
+            shutil.move(
+                str(p / ".kit" / (stage + ".json")), str(archive / (stage + ".json"))
+            )
+    (p / ".kit/published.json").unlink(missing_ok=True)
     st["accepted"] = st["accepted"][: (st["accepted"] + [s]).index(s)]
+    st["starts"] = 0
     st.update(stage=s, status="待启动", errors=[], checks={}, stamp="")
     k.record(p, st, "重新打开 " + s)
+    k.task(p)
     return s
+
+
+def reject(p, reason):
+    if not reason or not reason.strip():
+        raise ValueError("请记录退回原因")
+    back(p, k.state(p)["stage"])
+    st = k.state(p)
+    st["errors"] = [reason.strip()]
+    k.record(p, st, "人工退回 · " + reason.strip())
+    k.task(p)
+    return "已退回并归档原有证据"

@@ -51,15 +51,15 @@ const stages = [
     '检查完整操作、刷新后的历史记录与数据隔离，按轮次迭代。',
     'interface',
     '本轮技术开发文档',
-    '实现提交、进度和停止接收',
+    '验证提交、进度、取消和刷新续接',
     '测试刷新、超时与再次提交',
     '核验类型、构建及桌面和手机截图',
   ],
   [
     '阶段4',
-    '云端上线',
+    '部署上线',
     '验证灰度、授权和回滚',
-    '云端路径需要配置服务并验证实际域名。本地交付可从前端直接进入交付阶段。',
+    '评审通过后选择本机容器或云端服务。无需部署时，可从接口或前端迭代直接交付。',
     'cloud',
     '上线方案摘要',
     '确认预算、访问权限与回退版本',
@@ -105,12 +105,18 @@ function notify(msg) {
   clearTimeout(timer);
   timer = setTimeout(() => ($('toast').hidden = true), 3500);
 }
+function quoteName(s) {
+  return /^[a-zA-Z0-9_\u4e00-\u9fff.-]+$/.test(s) ? s : "'" + s.replaceAll("'", "'\\''") + "'";
+}
 function render() {
   const idx = current ? group(current.stage) : -1;
   const step = stages[chosen];
   const name = current?.name || '我的产品';
   const cmd = current
-    ? 'bash kit.sh ' + (chosen === idx ? '任务' : '状态') + ' ' + name
+    ? 'bash kit.sh ' +
+      (current.status === '待迁移' ? '迁移' : chosen === idx ? '任务' : '状态') +
+      ' ' +
+      quoteName(name)
     : 'bash kit.sh 工作台';
   $('rail').innerHTML = stages
     .map(
@@ -149,7 +155,9 @@ function render() {
     '</strong><div class="command"><code>' +
     text(cmd) +
     '</code><button id="copy">复制</button></div></div>' +
-    (current && chosen === idx ? '<button id="task" class="primary">生成本阶段任务</button>' : '');
+    (current && chosen === idx && current.status !== '待迁移'
+      ? '<button id="task" class="primary">生成本阶段任务</button>'
+      : '');
   $('copy').onclick = async () => {
     try {
       await navigator.clipboard.writeText(cmd);

@@ -177,6 +177,94 @@ def invoke(action, params):
     raise ValueError("云端调用未确认 " + action + "，请检查账号和发布记录")
 
 
+def tcb_json(*args):
+    response = subprocess.run(
+        ["tcb", *args, "--json"],
+        capture_output=True,
+        text=True,
+        timeout=80,
+        stdin=subprocess.DEVNULL,
+    )
+    if response.returncode:
+        raise ValueError("无法读取环境，请检查登录、权限或网络")
+    data = json.loads(response.stdout)
+    return data.get("data", data) if isinstance(data, dict) else data
+
+
+def visible(env):
+    def ids(data):
+        if isinstance(data, dict):
+            for key, item in data.items():
+                if key.lower() == "envid" and isinstance(item, str):
+                    yield item
+                else:
+                    yield from ids(item)
+        if isinstance(data, list):
+            for item in data:
+                yield from ids(item)
+
+    if env not in set(ids(tcb_json("env", "list"))):
+        raise ValueError("当前账号不可见此环境，已停止")
+    print("已核对环境", env)
+
+
+def usage(env):
+    try:
+        data = tcb_json("env", "usage", "--env-id", env, "--yes")["summary"]
+        used = float(data["totalCreditsValue"])
+        total = float(data["totalCredits"])
+        if total <= 0:
+            raise ValueError()
+        print(
+            f"本期资源点 {used:g}/{total:g} · {used / total:.1%}",
+            "达到 70% 预警，请核对预算" if used >= total * 0.7 else "",
+        )
+    except (TypeError, ValueError, KeyError, OSError, subprocess.SubprocessError):
+        print("资源点不可读，请在控制台复核。本次发布无需因此重试。")
+
+
+def batch(folder, warn):
+    rows = [(f.stat().st_size, f.relative_to(folder)) for f in k.walk(folder)]
+    total = sum(size for size, _ in rows)
+    print("包内文件共", total, "字节", "超过预警线" if total >= warn else "")
+    for size, path in sorted(rows, reverse=True):
+        if size >= min(warn, 5 * 1024 * 1024):
+            print("大文件", path, size)
+    return total
+
+
+def guard(a):
+    p = k.select(a.project) if a.project else None
+    if p is None:
+        raise ValueError("应用变更请指定 --project 对应的阶段4产品")
+    if a.mode == "deploy" and Path(a.source).resolve() not in [
+        p.resolve() / "backend",
+        p.resolve() / "frontend",
+    ]:
+        raise ValueError("发布目录与评审项目不匹配")
+    stamp = c.release_guard(p)
+    visible(a.env_id)
+    return p, stamp
+
+
+def traffic(a):
+    args = ["tcb", "cloudrun", "traffic"]
+    if a.change in ("rollback", "promote"):
+        args += [a.change]
+    elif a.change.isdigit() and 0 < int(a.change) < 100:
+        args += ["--stable", str(100 - int(a.change)), "--canary", a.change]
+    else:
+        raise ValueError("使用 1 至 99、promote 或 rollback")
+    args += ["--service-name", a.service, "--env-id", a.env_id]
+    print("流量计划", " ".join(args))
+    if a.apply:
+        r = subprocess.run(
+            args, timeout=180, capture_output=True, stdin=subprocess.DEVNULL
+        )
+        if r.returncode:
+            raise ValueError("流量调整未确认，请检查版本及服务流量")
+
+
 def configure(a):
     contents = read_env(a.from_file)
     values = {
@@ -237,6 +325,7 @@ def deploy(a):
     with tempfile.TemporaryDirectory() as d:
         target = Path(d)
         count = prepare(src, target, a.secret_file)
+        batch(target, a.warn_bytes)
         print("已筛选", count, "个文件。服务", a.service, "端口", a.port)
         if not a.apply:
             return
@@ -257,19 +346,35 @@ def deploy(a):
             "--max-num",
             str(a.max),
             "--force",
-            "--wait",
+            "--traffic" if a.canary else "--wait",
         ]
+        if a.access:
+            args += ["--open-access-types", ",".join(a.access)]
         for n in range(a.retries + 1):
             r = subprocess.run(
                 args, cwd=d, check=False, capture_output=True, timeout=1200
             )
             if r.returncode == 0:
-                print("发布任务完成，请检查服务健康状态")
+                print(
+                    "已提交灰度，等待构建后核对流量"
+                    if a.canary
+                    else "发布任务完成，请检查服务健康状态和开放范围"
+                )
                 return
             if n == a.retries or not re.search(
                 b"ENOTFOUND|EAI_AGAIN|ECONNREFUSED", r.stderr + r.stdout
             ):
-                raise ValueError("发布未确认，请检查服务版本、构建日志和登录状态")
+                msg = (r.stderr + r.stdout).lower()
+                hint = (
+                    "访问权限"
+                    if b"permission" in msg
+                    else "镜像构建"
+                    if b"build" in msg
+                    else "网络与登录状态"
+                )
+                raise ValueError(
+                    "发布未确认，请检查" + hint + "，退出码 " + str(r.returncode)
+                )
             time.sleep(2**n)
 
 
@@ -280,11 +385,12 @@ def main():
     s.add_argument("--file", required=True)
     s.add_argument("--key", required=True)
     s.add_argument("--min-length", type=int, default=20)
-    for name in ["deploy", "configure"]:
+    for name in ["deploy", "configure", "traffic"]:
         b = sub.add_parser(name)
         for arg in ["--service", "--env-id"]:
             b.add_argument(arg, required=True)
-        b.add_argument("--port", type=int, required=True)
+        b.add_argument("--port", type=int, required=name != "traffic", default=8000)
+        b.add_argument("--project")
         b.add_argument("--min", type=int, default=0)
         b.add_argument("--max", type=int, default=1)
         flags = b.add_mutually_exclusive_group()
@@ -292,8 +398,15 @@ def main():
         flags.add_argument("--dry-run", action="store_true")
         if name == "deploy":
             b.add_argument("--source", required=True)
+            b.add_argument(
+                "--access", choices=["PUBLIC", "OA", "MINIAPP", "VPC"], action="append"
+            )
+            b.add_argument("--canary", action="store_true")
+            b.add_argument("--warn-bytes", type=int, default=50 * 1024 * 1024)
             b.add_argument("--secret-file", action="append", default=[])
             b.add_argument("--retries", type=int, choices=range(5), default=2)
+        elif name == "traffic":
+            b.add_argument("--change", required=True)
         else:
             b.add_argument("--from-file", action="append", default=[])
             b.add_argument("--keys", default="")
@@ -313,10 +426,61 @@ def main():
         )
     ):
         raise ValueError("核对端口、环境、实例数和服务名")
-    if a.mode == "deploy":
-        deploy(a)
-    else:
-        configure(a)
+    if a.apply:
+        p, stamp = guard(a)
+    {"deploy": deploy, "configure": configure, "traffic": traffic}[a.mode](a)
+    if a.apply:
+        evidence = p / ".kit/cloud" / stamp
+        identity = [a.env_id, a.service]
+        if a.mode == "deploy" and a.canary:
+            k.atomic(
+                evidence / (Path(a.source).resolve().name + ".candidate"),
+                json.dumps(identity),
+            )
+            (p / ".kit/published.json").unlink(missing_ok=True)
+        if a.mode == "traffic" and a.change in ("promote", "rollback"):
+            for side in ("frontend", "backend"):
+                candidate = evidence / (side + ".candidate")
+                if (
+                    candidate.is_file()
+                    and json.loads(candidate.read_text()) == identity
+                ):
+                    if a.change == "promote":
+                        k.atomic(evidence / side, json.dumps(identity))
+                    candidate.unlink()
+                if (
+                    a.change == "rollback"
+                    and (evidence / side).exists()
+                    and json.loads((evidence / side).read_text()) == identity
+                ):
+                    (evidence / side).unlink()
+        if (
+            (a.mode == "deploy" and not a.canary)
+            or a.mode == "configure"
+            or (a.mode == "traffic" and a.change == "promote")
+        ):
+            evidence = p / ".kit/cloud" / stamp
+            if a.mode == "deploy":
+                k.atomic(
+                    evidence / Path(a.source).resolve().name,
+                    json.dumps([a.env_id, a.service]),
+                )
+            targets = ["backend"] + ([] if k.api_only(p) else ["frontend"])
+            if all(
+                not (evidence / (t + ".candidate")).exists()
+                and (evidence / t).exists()
+                and json.loads((evidence / t).read_text())[0] == a.env_id
+                for t in targets
+            ):
+                k.atomic(
+                    p / ".kit/published.json",
+                    json.dumps(
+                        dict(stamp=stamp, mode="cloud", env=a.env_id, at=k.now())
+                    ),
+                )
+        if a.mode == "traffic" and a.change == "rollback":
+            (p / ".kit/published.json").unlink(missing_ok=True)
+        usage(a.env_id)
 
 
 if __name__ == "__main__":

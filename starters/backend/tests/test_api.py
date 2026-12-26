@@ -15,6 +15,8 @@ os.environ.update(
     SESSION_SECRET="",
     MODEL_API_KEY="",
     INVITES="",
+    ACCOUNT_IDS="",
+    MODEL_FORMAT="",
     PROXY_SECRET="",
     DAILY_LIMIT="20",
     PYTHON_DOTENV_DISABLED="1",
@@ -159,3 +161,23 @@ def test_revoke_code(c, monkeypatch):
     c.post("/api/login", json={"code": "first"})
     monkeypatch.setattr(main, "codes", ["second"])
     assert c.get("/api/me").status_code == 401
+
+
+def test_local_stable_key(c, monkeypatch):
+    monkeypatch.setenv("INVITES", "test")
+    assert main.session_key() == main.session_key()
+
+
+def test_interrupted(c):
+    rid = main.db.write("local", {"state": "running", "text": "恢复"}, "job")
+    assert c.get("/api/jobs/" + rid).json()["state"] == "interrupted"
+    assert c.get("/api/me").json()["remaining"] == 20
+
+
+def test_hint(c):
+    from engine import Plan, review_hint
+
+    assert review_hint(Plan(action="优化入口位置", measure="用户找不到入口"))
+    assert not review_hint(
+        Plan(action="将入口放到顶部栏", measure="比较首次找到入口的时长")
+    )

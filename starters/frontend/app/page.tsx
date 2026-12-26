@@ -1,7 +1,14 @@
 'use client';
-import { useState, useEffect, useRef } from 'react';
-import { events } from './contract.mjs';
-type Experiment = { id: string; text: string; action: string; measure: string; demo: boolean };
+import { useState, useEffect, useRef, useEffectEvent } from 'react';
+
+type Experiment = {
+  id: string;
+  text: string;
+  action: string;
+  measure: string;
+  demo: boolean;
+  review_hint?: string;
+};
 async function request(path: string, body?: object, signal?: AbortSignal) {
   const r = await fetch('/api/' + path, {
     method: body ? 'POST' : 'GET',
@@ -21,7 +28,8 @@ export default function Page() {
     [text, setText] = useState(''),
     [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
-  const abort = useRef<AbortController | null>(null);
+  const active = useRef('');
+  const [job, setJob] = useState('');
   async function load() {
     try {
       const r = await fetch('/api/history', { cache: 'no-store' });
@@ -37,42 +45,84 @@ export default function Page() {
       setPrivate(data.login);
       setLogin(false);
       setMessage('');
+      const last = sessionStorage.getItem('pending');
+      if (last && /^[0-9a-f]{32}$/.test(last)) void watch(last);
     } catch {
       setMessage('历史加载失败，请检查网络后刷新');
     }
   }
+  const initialLoad = useEffectEvent(load);
   useEffect(() => {
-    const timer = setTimeout(load, 0);
+    const timer = setTimeout(() => void initialLoad(), 0);
     return () => clearTimeout(timer);
   }, []);
-  async function run() {
+
+  async function watch(id: string) {
+    active.current = id;
     setBusy(true);
-    const ac = new AbortController();
-    abort.current = ac;
+    setJob(id);
+    sessionStorage.setItem('pending', id);
     try {
-      setMessage('正在提交…');
-      const r = await request('stream', { text }, ac.signal);
-      if (!r.body) throw Error('未收到响应');
-      for await (const { kind, body } of events(r.body)) {
-        if (kind === 'progress') setMessage(body.step);
-        if (kind === 'error') throw Error(body.detail);
-        if (kind === 'done') {
-          setItems((prev) => [body, ...prev].slice(0, 30));
+      for (;;) {
+        const r = await fetch('/api/jobs/' + id, { cache: 'no-store' });
+        if (r.status === 404) sessionStorage.removeItem('pending');
+        if (!r.ok) throw Error('无法读取任务，请检查登录状态后刷新');
+        const data = await r.json();
+        if (data.state === 'done') {
+          setItems((prev) =>
+            [data.result, ...prev.filter((x) => x.id !== data.result.id)].slice(0, 30),
+          );
           setText('');
           setMessage('已保存');
-          return;
+          break;
         }
+        if (['cancelled', 'interrupted', 'failed'].includes(data.state)) {
+          setText(data.text || '');
+          setMessage(
+            data.state === 'cancelled'
+              ? '任务已取消，已发送的调用可能产生费用'
+              : '处理失败或服务重启，请核对历史后手动重试',
+          );
+          break;
+        }
+        setMessage(data.state === 'queued' ? '排队中…' : '生成实验中，可刷新后继续查看');
+        await new Promise((resolve) => setTimeout(resolve, 400));
       }
-      throw Error('连接中断，请刷新后检查记录');
+      sessionStorage.removeItem('pending');
     } catch (e) {
-      setMessage(
-        ac.signal.aborted
-          ? '已停止接收，服务可能仍在处理，请刷新确认'
-          : e instanceof Error
-            ? e.message
-            : '请求失败',
-      );
+      setMessage(e instanceof Error ? e.message : '连接中断，请刷新续接任务');
     } finally {
+      active.current = '';
+      setBusy(false);
+      setJob('');
+    }
+  }
+  async function cancel() {
+    if (active.current)
+      try {
+        await request('jobs/' + active.current + '/cancel', {});
+      } catch {
+        setMessage('取消未确认，请刷新核实任务状态');
+      }
+  }
+  async function run() {
+    setBusy(true);
+    setMessage('正在提交…');
+    try {
+      const digest = Array.from(
+        new Uint8Array(
+          await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text.trim())),
+        ),
+      ).join('-');
+      const prev = sessionStorage.getItem('request')?.split('/');
+      const request_id = prev?.[0] === digest ? prev[1] : crypto.randomUUID().replaceAll('-', '');
+      sessionStorage.setItem('request', digest + '/' + request_id);
+      const response = await request('jobs', { text, request_id });
+      const data = await response.json();
+      sessionStorage.removeItem('request');
+      await watch(data.id);
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : '请求失败，请用相同输入重试');
       setBusy(false);
     }
   }
@@ -80,6 +130,8 @@ export default function Page() {
     setBusy(true);
     try {
       await request(login ? 'login' : 'logout', login ? { code } : {});
+      sessionStorage.removeItem('pending');
+      sessionStorage.removeItem('request');
       setCode('');
       setItems([]);
       setText('');
@@ -138,8 +190,8 @@ export default function Page() {
             <div className="flex items-center justify-between">
               <small>{text.length} / 2000</small>
               {busy ? (
-                <button type="button" onClick={() => abort.current?.abort()}>
-                  停止接收
+                <button type="button" disabled={!job} onClick={cancel}>
+                  取消任务
                 </button>
               ) : (
                 <button disabled={!text.trim()}>生成实验</button>
@@ -166,6 +218,7 @@ export default function Page() {
               <h3 className="my-3 font-semibold">{r.text}</h3>
               <p>行动建议　{r.action}</p>
               <p>验证方法　{r.measure}</p>
+              {r.review_hint && <p className="mt-2 font-semibold">{r.review_hint}</p>}
             </article>
           ))}
         </section>
