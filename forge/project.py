@@ -400,6 +400,11 @@ def task(p):
 
 
 def scaffold(p, component):
+    sample = component == "example"
+    if sample:
+        if any((p / name).exists() for name in ("backend", "frontend", "scripts")):
+            raise ValueError("示例只能生成到空项目，已有应用保持不变")
+        component = "all"
     if component not in ("backend", "frontend", "all"):
         raise ValueError("请选择 backend、frontend 或 all")
     targets = {
@@ -444,10 +449,25 @@ def scaffold(p, component):
                 raise ValueError("目标越界")
             if not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, target)
+                if sample and target.relative_to(p).as_posix() in (
+                    "frontend/app/product.json",
+                    "backend/product.py",
+                ):
+                    shutil.copy2(ROOT / "docs/examples/feedback" / target.name, target)
+                elif target == p / "frontend/app/product.json":
+                    settings = json.loads(src.read_text())
+                    settings["title"] = p.name
+                    atomic(target, json.dumps(settings, ensure_ascii=False, indent=2))
+                else:
+                    shutil.copy2(src, target)
+    if sample:
+        shutil.copy2(
+            ROOT / "docs/examples/feedback/checks.py",
+            p / "backend/tests/test_product.py",
+        )
     put(
         p / "README.md",
-        f"# {p.name}\n\n请参照仓库 docs/starter.md 在本项目目录配置、启动和验证。交付前补充实际部署与恢复步骤。",
+        f"# {p.name}\n\n请按仓库 docs/starter.md 配置、启动和验证。根据 docs/PRD 的已确认输入和期望输出修改 backend/product.py、frontend/app/product.json 及对应测试。交付前补充实际启动与恢复步骤。",
     )
 
 

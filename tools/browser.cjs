@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const source = path.resolve(__dirname, '..');
 const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'kit-browser-'));
 const root = path.join(tmp, 'clean'),
-  product = root + '/projects/反馈实验',
+  product = root + '/projects/资料助手',
   url = 'http://127.0.0.1:3000',
   api = 'http://127.0.0.1:8000',
   kit = 'http://127.0.0.1:18791';
@@ -83,8 +83,8 @@ let b;
       });
     }
     for (const args of [
-      ['新建', '反馈实验'],
-      ['生成', '反馈实验', 'all'],
+      ['新建', '资料助手'],
+      ['生成', '资料助手', 'all'],
     ]) {
       assert.equal(
         spawnSync('bash', ['kit.sh', ...args], { cwd: root, env, stdio: 'inherit' }).status,
@@ -136,15 +136,16 @@ let b;
       await p.goto(base);
       await p.waitForSelector('textarea');
       await p.waitForTimeout(900);
-      await p.fill('textarea', '导出按钮在哪里？' + suffix);
+      assert.equal(await p.locator('h1').innerText(), '资料助手');
+      await p.fill('textarea', '整理本周的会议安排' + suffix);
       const [r] = await Promise.all([
         p.waitForResponse((r) => r.url().endsWith('/api/jobs')),
-        p.getByRole('button', { name: '生成实验' }).click(),
+        p.getByRole('button', { name: '提交任务' }).click(),
       ]);
       assert.equal(r.status(), 200);
       await p
         .locator('article')
-        .filter({ hasText: '导出按钮在哪里？' + suffix })
+        .filter({ hasText: '整理本周的会议安排' + suffix })
         .first()
         .waitFor({ timeout: 20000 });
       console.log(
@@ -160,7 +161,7 @@ let b;
     await p.fill('textarea', '刷新时是否能找回我的任务');
     await Promise.all([
       p.waitForResponse((r) => r.url().endsWith('/api/jobs')),
-      p.getByRole('button', { name: '生成实验' }).click(),
+      p.getByRole('button', { name: '提交任务' }).click(),
     ]);
     await p.waitForFunction(() => !!sessionStorage.pending);
     await p.reload();
@@ -220,7 +221,7 @@ let b;
       spawnSync('bash', ['kit.sh', ...args], { cwd: root, env, encoding: 'utf8' });
     const newer = { ...read(), goal: '来自本地文件的新目标' };
     fs.writeFileSync(tmp + '/newer.json', JSON.stringify(newer));
-    assert.equal(cli('评审', '反馈实验', tmp + '/newer.json').status, 0);
+    assert.equal(cli('评审', '资料助手', tmp + '/newer.json').status, 0);
     await p.click('#review');
     await p.waitForSelector(field('goal'));
     await delay(450);
@@ -236,7 +237,7 @@ let b;
       const r = await fetch(kit + '/' + guide);
       assert.equal(r.status, 200);
     }
-    const large = { ...read(), name: '反馈实验', demo: false };
+    const large = { ...read(), name: '资料助手', demo: false };
     const row = require(root + '/docs/example.json').items[0];
     large.items = Array.from({ length: 400 }, (_, i) => ({
       ...row,

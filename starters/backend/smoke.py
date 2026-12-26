@@ -6,13 +6,14 @@ import uuid
 
 from dotenv import load_dotenv
 from engine import generate
+from product import PROBE
 from store import Store
 
 
 def probe():
     load_dotenv()
     owner = "smoke-" + uuid.uuid4().hex
-    plan, usage = generate("用户反馈无法找到导出按钮。", live=True)
+    plan, usage = generate(PROBE, live=True)
     db = Store()
     rid = db.write(owner, plan, "probe")
     if db.rows(owner, rid, "probe")[0]["payload"] != plan:

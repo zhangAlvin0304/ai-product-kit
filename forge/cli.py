@@ -17,6 +17,7 @@ HELP = """bash kit.sh 列表 | 新建 名称 | 工作台 [端口]
 bash kit.sh 访谈 | 状态 | 任务 | 自检 | 换工具 | 冒烟  后接产品名
 bash kit.sh 导入 [产品名] 需求文件
 bash kit.sh 生成 [产品名] [backend|frontend|all]
+仅在空项目试用独立案例时，使用 生成 产品名 example
 bash kit.sh 通过 [产品名] [下一阶段]
 bash kit.sh 回到 [产品名] 阶段名
 bash kit.sh 评审 [产品名] 工作台导出的.json

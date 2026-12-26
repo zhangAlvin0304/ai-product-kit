@@ -23,6 +23,7 @@ os.environ.update(
 )
 import main
 import smoke
+from product import DEMO, Plan, validate
 
 
 @pytest.fixture
@@ -33,7 +34,7 @@ def c(tmp_path, monkeypatch):
     return TestClient(main.app)
 
 
-def send(c, text="找不到导出"):
+def send(c, text="测试输入"):
     return c.post("/api/generate", json={"text": text})
 
 
@@ -106,13 +107,7 @@ def test_model_contract(c, monkeypatch):
             raise httpx.ConnectError("busy")
         data = {
             "id": "fixture",
-            "choices": [
-                {
-                    "message": {
-                        "content": json.dumps({"action": "test", "measure": "try"})
-                    }
-                }
-            ],
+            "choices": [{"message": {"content": json.dumps(DEMO)}}],
             "usage": {"completion_tokens": 7},
         }
         return httpx.Response(200, request=httpx.Request("POST", url), json=data)
@@ -174,10 +169,7 @@ def test_interrupted(c):
     assert c.get("/api/me").json()["remaining"] == 20
 
 
-def test_hint(c):
-    from engine import Plan, review_hint
-
-    assert review_hint(Plan(action="优化入口位置", measure="用户找不到入口"))
-    assert not review_hint(
-        Plan(action="将入口放到顶部栏", measure="比较首次找到入口的时长")
-    )
+def test_contract(c):
+    validate(Plan.model_validate(DEMO))
+    with pytest.raises(ValueError):
+        Plan.model_validate({})

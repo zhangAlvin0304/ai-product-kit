@@ -1,5 +1,6 @@
 import './style.css';
-export const metadata = { title: '验证笔记 · 反馈实验' };
+import product from './product.json';
+export const metadata = { title: product.title };
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="zh-CN">

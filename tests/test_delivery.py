@@ -361,3 +361,21 @@ console.log(JSON.stringify({data}))
             len(planning.conflicts(["匿名访问", "必须登录", "禁止外发", "发送到外部"])),
             2,
         )
+
+    def test_starter_is_product_neutral(self):
+        p = self.p
+        k.scaffold(p, "all")
+        ui = json.loads((p / "frontend/app/product.json").read_text())
+        self.assertEqual(ui["title"], p.name)
+        self.assertEqual(set(ui["fields"]), {"result", "basis"})
+        self.assertNotIn("反馈", (p / "backend/product.py").read_text())
+        self.assertNotIn("实验", (p / "frontend/app/page.tsx").read_text())
+        with self.assertRaises(ValueError):
+            k.scaffold(p, "example")
+        other = k.create("可选案例")
+        k.scaffold(other, "example")
+        self.assertIn(
+            "action",
+            json.loads((other / "frontend/app/product.json").read_text())["fields"],
+        )
+        self.assertIn("验证方法", (other / "backend/product.py").read_text())

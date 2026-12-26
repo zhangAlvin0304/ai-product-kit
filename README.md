@@ -2,7 +2,7 @@
 
 从一份需求出发，拆分技术方案，开发前后端，评估模型表现，最后选择本地交付或云端发布。每个产品有自己的需求材料、决策记录、代码和验收证据。产品经理可以逐轮检查用户实际能完成什么，再决定是否进入下一阶段。
 
-[下载工具包](https://github.com/zhangAlvin0304/ai-product-kit/archive/refs/heads/main.zip) · [快速开始](开始看这里.md) · [逐轮操作与本机部署](docs/operations.md) · [功能清单](docs/features.md) · [跑通示例应用](docs/starter.md) · [查看评审案例](docs/review.md)
+[下载工具包](https://github.com/zhangAlvin0304/ai-product-kit/archive/refs/heads/main.zip) · [快速开始](开始看这里.md) · [逐轮操作与本机部署](docs/operations.md) · [功能清单](docs/features.md) · [启动产品工程](docs/starter.md) · [查看评审案例](docs/review.md)
 
 ![工具包首页，从需求定义到交付复盘的七个工作环节](docs/lifecycle.png)
 
@@ -13,14 +13,14 @@
 - **与编码助手一起开发**　双击 macOS 的 `开工.command` 或运行 `bash kit.sh`。选择产品和工具，按阶段实现、检查、验收。也可以直接使用下面的命令。
 
 ```bash
-bash kit.sh 新建 反馈实验
-bash kit.sh 访谈 反馈实验  # 每次最多五问，继续运行直到八项确认
-bash kit.sh 任务 反馈实验
-bash kit.sh 方案 反馈实验
-bash kit.sh 状态 反馈实验
+bash kit.sh 新建 资料助手
+bash kit.sh 访谈 资料助手  # 每次最多五问，继续运行直到八项确认
+bash kit.sh 任务 资料助手
+bash kit.sh 方案 资料助手
+bash kit.sh 状态 资料助手
 ```
 
-流程管理使用 Bash 和 Python 3.9+，评审同步和前端开发使用 Node.js 22+。完整示例建议 Python 3.12。仅做离线评审无需安装依赖。模型实测和云上部署需自行配置服务，使用前核对费用。
+流程管理使用 Bash 和 Python 3.9+，评审同步和前端开发使用 Node.js 22+。应用开发建议 Python 3.12。仅做离线评审无需安装依赖。模型实测和云上部署需自行配置服务，使用前核对费用。
 
 ## 从想法到交付
 
@@ -37,18 +37,27 @@ bash kit.sh 状态 反馈实验
 
 后端和前端都可以追加迭代。接口项目可从后端直接交付。阶段 4 可选本机 Docker 或云端，跳过阶段 4 仍需完成阶段 5 的实测和交接。运行 `bash kit.sh 自检 产品名` 查看机器检查结果，人工确认后再用 `通过` 切换阶段。
 
-## 两个可以亲手验证的例子
+## 从需求进入开发
 
-**一条用户反馈怎样变成可验证的实验？** 例如，用户说“找不到导出按钮”，可以试着将入口移到工具栏，比较改动前后的查找耗时。示例应用只生成建议并保存历史，评审工作台另行比较已记录的结果。用 `bash kit.sh 生成 反馈实验 all` 创建 FastAPI、SQLite、Next.js 与 TypeScript 示例。无模型配置时展示固定样例，可测试输入、事件流、持久化和账号隔离。[启动与真实调用](docs/starter.md)
+`生成` 会按你的项目名称建立通用前后端工程。开发时把已确认的用户输入、期望输出和失败条件落实到三个位置。
+
+|产品决定|实现位置|验收方法|
+|---|---|---|
+|模型要完成什么，哪些结果必须拒绝|`backend/product.py`|用脱敏的业务输入检查响应字段和失败边界|
+|用户怎样提交任务、理解结果|`frontend/app/product.json` 与 `page.tsx`|实际操作、取消、刷新和回看|
+|什么时候可以发布|产品目录内的 `docs/评审.json` 和每轮验收表|同步评审、复算门槛，核对本轮证据|
+
+[生成与启动步骤](docs/starter.md) · [按项目拆轮](docs/engineering.md)
+
+## 发布前的产品评审
 
 **一致率上升，为什么仍然暂停发布？** 12 条模拟工单中，候选方案从 7 条匹配提高到 10 条，却仍有一条高风险请求被自动处理。打开 `review.html` 查看错例、调整预测并重新评审。[评审报告](docs/example-review.md) · [评测口径](docs/measurement.md) · [数据格式](docs/data.md)
 
 ![评审工作台中的方案对比与风险样本](docs/workspace.png)
 
-## 从项目里找证据
+## 验收与交接
 
 - [接续已有项目、退回和恢复](docs/operations.md)　进度读取、历史备份、源码归档、SQLite 快照和续期提醒。
-- [检索与调度](docs/agent.md)　按文件和行号引用需求，运行只读 MCP 工具或定时复核。
 - [评审与四维评分](docs/review.md)　对比配对样本，按人工证据评分，发布前复算。
 - [验收范围](docs/release.md)　查看浏览器、双数据库、推理和容器的实测范围。
 

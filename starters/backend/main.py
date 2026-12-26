@@ -1,4 +1,4 @@
-"""Feedback experiments. One service process per deployment."""
+"""One service process per deployment."""
 
 import hashlib
 import hmac
@@ -154,7 +154,7 @@ class Login(BaseModel):
     code: str = Field(min_length=1, max_length=128)
 
 
-class Feedback(BaseModel):
+class Submission(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     text: str = Field(min_length=1, max_length=2000)
 
@@ -254,7 +254,7 @@ def run(owner, text):
 
 
 @app.post("/api/generate")
-def submit(data: Feedback, user: User):
+def submit(data: Submission, user: User):
     reserve(user[0])
     try:
         return run(user[0], data.text)
@@ -263,11 +263,11 @@ def submit(data: Feedback, user: User):
 
 
 @app.post("/api/stream")
-def stream(data: Feedback, user: User):
+def stream(data: Submission, user: User):
     reserve(user[0])
 
     def events():
-        yield 'event: progress\ndata: {"step":"生成实验中"}\n\n'
+        yield 'event: progress\ndata: {"step":"处理中"}\n\n'
         try:
             output = run(user[0], data.text)
             yield (
@@ -281,7 +281,7 @@ def stream(data: Feedback, user: User):
     )
 
 
-class Job(Feedback):
+class Job(Submission):
     request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 

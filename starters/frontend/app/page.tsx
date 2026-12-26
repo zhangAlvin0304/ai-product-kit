@@ -1,11 +1,12 @@
 'use client';
 import { useState, useEffect, useRef, useEffectEvent } from 'react';
 
-type Experiment = {
+import product from './product.json';
+
+type SavedItem = {
+  [key: string]: unknown;
   id: string;
   text: string;
-  action: string;
-  measure: string;
   demo: boolean;
   review_hint?: string;
 };
@@ -21,7 +22,7 @@ async function request(path: string, body?: object, signal?: AbortSignal) {
   return r;
 }
 export default function Page() {
-  const [items, setItems] = useState<Experiment[]>([]);
+  const [items, setItems] = useState<SavedItem[]>([]);
   const [login, setLogin] = useState(false),
     [privateMode, setPrivate] = useState(false);
   const [message, setMessage] = useState('正在读取…'),
@@ -85,7 +86,7 @@ export default function Page() {
           );
           break;
         }
-        setMessage(data.state === 'queued' ? '排队中…' : '生成实验中，可刷新后继续查看');
+        setMessage(data.state === 'queued' ? '排队中…' : '正在处理，可刷新后继续查看');
         await new Promise((resolve) => setTimeout(resolve, 400));
       }
       sessionStorage.removeItem('pending');
@@ -145,14 +146,14 @@ export default function Page() {
   return (
     <main className="mx-auto max-w-3xl px-5 py-10">
       <header className="flex items-center justify-between">
-        <strong>FIELD NOTES &nbsp; / &nbsp; 验证笔记</strong>
+        <strong>{privateMode ? '受邀访问' : '工作区'}</strong>
         {privateMode && !login && (
           <button disabled={busy} onClick={access}>
             退出
           </button>
         )}
       </header>
-      <h1 className="mt-12 mb-6 text-3xl font-bold">把用户反馈变成一次实验</h1>
+      <h1 className="mt-12 mb-6 text-3xl font-bold">{product.title}</h1>
       {login ? (
         <form
           onSubmit={(e) => {
@@ -177,11 +178,11 @@ export default function Page() {
               void run();
             }}
           >
-            <label htmlFor="feedback">用户遇到了什么问题？</label>
+            <label htmlFor="task">{product.label}</label>
             <textarea
-              id="feedback"
+              id="task"
               rows={4}
-              placeholder="例如，完成编辑后找不到导出入口"
+              placeholder={product.placeholder}
               maxLength={2000}
               disabled={busy}
               value={text}
@@ -194,7 +195,7 @@ export default function Page() {
                   取消任务
                 </button>
               ) : (
-                <button disabled={!text.trim()}>生成实验</button>
+                <button disabled={!text.trim()}>{product.button}</button>
               )}
             </div>
           </form>
@@ -206,18 +207,21 @@ export default function Page() {
       {!login && (
         <section>
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="font-bold">最近的实验</h2>
+            <h2 className="font-bold">{product.history}</h2>
             <button disabled={busy} onClick={load}>
               刷新
             </button>
           </div>
-          {items.length === 0 && !message && <p>生成后可在这里回看最近 30 条记录。</p>}
+          {items.length === 0 && !message && <p>提交后可在这里回看最近 30 条记录。</p>}
           {items.map((r) => (
             <article key={r.id}>
               <small>{r.demo ? '离线演示 · 固定样例' : '模型生成 · 需复核'}</small>
               <h3 className="my-3 font-semibold">{r.text}</h3>
-              <p>行动建议　{r.action}</p>
-              <p>验证方法　{r.measure}</p>
+              {Object.entries(product.fields).map(([key, title]) => (
+                <p key={key}>
+                  {title}　{String(r[key] ?? '—')}
+                </p>
+              ))}
               {r.review_hint && <p className="mt-2 font-semibold">{r.review_hint}</p>}
             </article>
           ))}
